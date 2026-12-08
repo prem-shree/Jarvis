@@ -35,6 +35,7 @@ import contextlib
 import json
 import logging
 import time
+import uuid
 from typing import Any
 
 import anyio
@@ -61,6 +62,7 @@ def origin_allowed(origin: str | None, allowed: list[str]) -> bool:
 class Session:
     def __init__(self, ws: WebSocket):
         self.ws = ws
+        self.id = uuid.uuid4().hex          # binds forget confirmations to this screen
         self.app_state = ws.app.state
         self._send_lock = asyncio.Lock()
         self._turn: asyncio.Task | None = None
@@ -154,6 +156,9 @@ class Session:
         await self._cancel_turn()
         with contextlib.suppress(Exception):
             await self.speaker.stop(notify=False)
+        with contextlib.suppress(Exception):
+            # Section 4.5f: the connection dropping closes its confirmation cards.
+            await self.app_state.memory.forget.cancel_where(lambda r: r.session_id == self.id, "disconnected")
 
     async def _forward_bus(self, queue: asyncio.Queue) -> None:
         while True:
@@ -260,7 +265,8 @@ class Session:
     async def _run_turn(self, text: str, conv_id: str | None, speak: bool, spoken: bool = False) -> None:
         speaking = False
         try:
-            async for event in self.app_state.assistant.handle_turn(text, conv_id, spoken=spoken):
+            async for event in self.app_state.assistant.handle_turn(text, conv_id, spoken=spoken,
+                                                                     session_id=self.id):
                 await self.send(event)
                 kind = event["type"]
                 if kind == "delta" and self._latency is not None and self._latency["first_token"] is None:

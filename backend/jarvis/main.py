@@ -65,7 +65,7 @@ def create_app(
         state.memory = MemoryService(db, state.db, state.activity, state.bus)
         await state.memory.load()
         state.llm = LLMService(settings, client=llm_client)
-        state.assistant = Assistant(settings, state.db, state.llm, state.activity)
+        state.assistant = Assistant(settings, state.db, state.llm, state.activity, memory=state.memory)
         state.voice = voice_engines or VoiceEngines(settings)
         await state.voice.load_prefs(state.db)
         if settings.stt_preload:

@@ -1,6 +1,6 @@
 # Phase 4 roadmap
 
-Status: **architecture revision 4 approved as the baseline; nothing is implemented.** Implementation waits for the hardware validation results ([VALIDATION.md](VALIDATION.md)) and your go-ahead.
+Status: **architecture revision 4 approved; implementation in progress** (see the progress tables below). Automated tests and Windows CI are not hardware validation: the Alienware checks are listed in [VALIDATION.md](VALIDATION.md).
 
 Phase 4 in the original plan is **persistent memory**: JARVIS remembers your preferences, facts and ongoing projects across sessions, and you can see and control everything it remembers. I recommend running it in two tracks:
 
@@ -66,7 +66,7 @@ Progress (each milestone is a separate commit with its own tests):
 | Milestone | Status |
 |---|---|
 | 1. Store, schema, migration, credential filter, REST, forget and undo | **Done** |
-| 2. Intent detection, Gatekeeper, tool loop | Not started |
+| 2. Intent detection, Gatekeeper, tool loop | **Done** |
 | 2b. Optional voice confirmation | Not started |
 | 3. Retrieval and "Used N memories" | Not started |
 | 4. UI | Not started |
@@ -81,6 +81,12 @@ Progress (each milestone is a separate commit with its own tests):
 4. UI: first-run explanation, Memory panel, chips, forget confirmation card, undo.
 5. Session summaries with the configurable model, plus a summary-accuracy test set.
 6. Docs and a memory section in VALIDATION.md.
+
+Notes on milestone 2 (interpretations of the architecture, not changes to it):
+
+- **Memory off and "remember that…":** the request to Claude is byte-for-byte the Phase 3 request (no tools, the Phase 3 persona). After the reply, the chat alone (never speech) shows a note that memory is switched off and how to turn it on.
+- **Tool-round cap:** after 4 tool rounds the next request uses `tool_choice: none`. If a model still returns a tool call, it is not run and the loop ends.
+- **Typed "yes" in chat never confirms a deletion.** Only the on-screen button confirms (or, from milestone 2b, a spoken answer inside the card's single voice window, when enabled).
 
 Size: about the same as Phase 3. Each milestone is its own commit, with all existing tests kept green.
 

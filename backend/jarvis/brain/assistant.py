@@ -15,9 +15,12 @@ from typing import Any
 from jarvis.brain.llm import LLMService, LLMUnavailable
 from jarvis.config import Settings
 from jarvis.core.activity import ActivityLogger
+from jarvis.memory import intent as intent_mod
+from jarvis.memory.gate import TOOLS, Gatekeeper
 from jarvis.storage.db import AsyncDatabase
 
 MAX_INPUT_CHARS = 32_000
+MEMORY_OFF_NOTICE = "Memory is switched off. You can turn it on in the Memory panel."
 
 
 def make_title(text: str, limit: int = 60) -> str:
@@ -26,14 +29,16 @@ def make_title(text: str, limit: int = 60) -> str:
 
 
 class Assistant:
-    def __init__(self, settings: Settings, db: AsyncDatabase, llm: LLMService, activity: ActivityLogger):
+    def __init__(self, settings: Settings, db: AsyncDatabase, llm: LLMService, activity: ActivityLogger,
+                 memory=None):
         self.settings = settings
         self.db = db
         self.llm = llm
         self.activity = activity
+        self.memory = memory             # MemoryService (Phase 4); None = no memory at all
 
     async def handle_turn(
-        self, text: str, conversation_id: str | None, spoken: bool = False
+        self, text: str, conversation_id: str | None, spoken: bool = False, session_id: str | None = None
     ) -> AsyncIterator[dict[str, Any]]:
         text = text.strip()
         if not text:
@@ -53,14 +58,29 @@ class Assistant:
         yield {"type": "user_message", "message": user_msg}
 
         history = await self.db.get_messages(conv["id"], limit=self.settings.history_messages)
+        # Memory is checked at the start of every turn. Off: no tools, no memory
+        # context, exactly the Phase 3 request.
+        gate: Gatekeeper | None = None
+        llm_kwargs: dict[str, Any] = {}
+        if self.memory is not None and self.memory.enabled:
+            gate = Gatekeeper(self.memory, text, conv["id"], user_msg["id"], session_id)
+            llm_kwargs = {"tools": TOOLS, "run_tool": self._tool_runner(gate)}
+        ops: list[dict[str, Any]] = []
+        used: list[int] = []
         started = time.perf_counter()
         first_token_at: float | None = None
         parts: list[str] = []
         yield {"type": "status", "state": "processing"}
 
         try:
-            async for ev in self.llm.stream_reply(history, spoken=spoken):
-                if ev.type == "thinking":
+            async for ev in self.llm.stream_reply(history, spoken=spoken, **llm_kwargs):
+                if ev.type == "tool":
+                    outcome = ev.info["outcome"]
+                    ops += outcome.ops
+                    used += [i for i in outcome.used_ids if i not in used]
+                    for event in outcome.events:
+                        yield event
+                elif ev.type == "thinking":
                     yield {"type": "status", "state": "thinking"}
                 elif ev.type == "delta":
                     if first_token_at is None:
@@ -75,12 +95,19 @@ class Assistant:
                         "latency_ms": round(elapsed * 1000),
                         "first_token_ms": round((first_token_at - started) * 1000) if first_token_at else None,
                     }
+                    if ops:
+                        meta["memory_ops"] = ops        # ids only: no memory text in chat history
+                    if used:
+                        meta["memory_ids"] = used
                     reply = await self.db.add_message(conv["id"], "assistant", ev.text, meta)
                     await self.activity.record(
                         "ai", "replied",
                         f"{meta.get('output_tokens') or '?'} tokens in {elapsed:.1f}s",
                     )
                     yield {"type": "done", "message": reply}
+                    if gate is None and self.memory is not None and intent_mod.detect(text).remember:
+                        # Shown in the chat only (never spoken); the request itself was unchanged.
+                        yield {"type": "memory_notice", "message": MEMORY_OFF_NOTICE}
         except asyncio.CancelledError:
             # Interrupted by the user: keep what was said so context stays coherent.
             partial = "".join(parts).strip()
@@ -93,3 +120,10 @@ class Assistant:
         except LLMUnavailable as exc:
             await self.activity.record("ai", "error", str(exc), status="error")
             yield {"type": "error", "message": str(exc)}
+
+    @staticmethod
+    def _tool_runner(gate: Gatekeeper):
+        async def run(name: str, raw: Any):
+            outcome = await gate.run(name, raw)
+            return outcome.content, outcome.is_error, outcome
+        return run

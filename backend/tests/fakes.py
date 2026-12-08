@@ -53,9 +53,13 @@ class FakeClient:
         self.messages = NS(stream=self._stream)
 
     def script(self, *chunks: str, stop_reason: str = "end_turn", delay: float = 0.0,
-               error: Exception | None = None, final_text: str | None = None):
+               error: Exception | None = None, final_text: str | None = None,
+               tool_calls: list[tuple[str, dict]] | None = None):
+        """tool_calls: [(name, input), ...] -> the reply ends with tool_use blocks."""
+        if tool_calls and stop_reason == "end_turn":
+            stop_reason = "tool_use"
         self.scripts.append(dict(chunks=chunks, stop_reason=stop_reason, delay=delay,
-                                 error=error, final_text=final_text))
+                                 error=error, final_text=final_text, tool_calls=tool_calls or []))
         return self
 
     def _stream(self, **params):
@@ -63,8 +67,11 @@ class FakeClient:
         s = self.scripts.pop(0) if self.scripts else dict(chunks=("ok",), stop_reason="end_turn",
                                                           delay=0.0, error=None, final_text=None)
         text = s["final_text"] if s["final_text"] is not None else "".join(s["chunks"])
+        content = [NS(type="thinking", thinking="")] + ([NS(type="text", text=text)] if text else [])
+        for i, (name, inp) in enumerate(s.get("tool_calls") or []):
+            content.append(NS(type="tool_use", id=f"toolu_{len(self.calls)}_{i}", name=name, input=inp))
         final = NS(
-            content=[NS(type="thinking", thinking=""), NS(type="text", text=text)] if text else [],
+            content=content if (text or s.get("tool_calls")) else [],
             stop_reason=s["stop_reason"],
             model=params["model"],
             usage=NS(input_tokens=10, output_tokens=5, cache_read_input_tokens=0),

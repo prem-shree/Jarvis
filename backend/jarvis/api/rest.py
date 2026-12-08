@@ -46,6 +46,8 @@ async def delete_conversation(conversation_id: str, request: Request) -> dict:
     if conv is None:
         raise HTTPException(404, "Conversation not found")
     await state.db.delete_conversation(conversation_id)
+    # Section 4.5f: deleting the session closes its open confirmation cards.
+    await state.memory.forget.cancel_where(lambda r: r.conversation_id == conversation_id, "session_deleted")
     await state.activity.record("conversation", "deleted", conv["title"])
     return {"deleted": conversation_id}
 

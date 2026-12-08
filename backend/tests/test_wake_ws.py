@@ -305,3 +305,73 @@ def test_unconfirmed_wake_is_dropped_before_reaching_claude(wake_client, fake_cl
     entries = [a for a in client.get("/api/activity").json() if a["action"] == "wake word"]
     assert entries and "not confirmed" in entries[0]["detail"]
     assert "Travis" not in entries[0]["detail"]               # unaddressed speech is not logged
+
+
+# ---- validation tooling: the diagnostics panel's data ----------------------
+
+def test_monitor_reports_scores_and_counts_only_while_open(wake_client, fake_client):
+    client, _ = wake_client(stt=FakeSTT(text="Hey Travis, what time is it?"))
+    with client.websocket_connect("/ws") as ws:
+        start(ws)
+        send_audio(ws, pcm(1.0, False))
+        assert not any(m["type"] in ("wake_level", "wake_check") for m in sync(ws))   # panel closed
+        ws.send_json({"type": "wake_monitor", "on": True})
+        send_audio(ws, pcm(1.0, False) + wake_pcm(0.4, score=0.3) + pcm(0.6, False))
+        levels = [m for m in sync(ws) if m["type"] == "wake_level"]
+        assert levels and max(m["score"] for m in levels) == pytest.approx(0.3, abs=0.01)
+        assert levels[-1]["threshold"] == pytest.approx(0.5) and levels[-1]["phase"] == "armed"
+        assert levels[-1]["stats"]["max_idle"] == pytest.approx(0.3, abs=0.01)
+        assert levels[-1]["stats"]["listened_s"] >= 2.0
+        send_audio(ws, wake_pcm(0.4) + pcm(0.6, True) + pcm(1.0, False))       # a near-miss
+        check, _ = recv_until(ws, is_type("wake_check"), limit=400)
+        assert check == {"type": "wake_check", "confirmed": False, "heard": "Hey Travis, what time is it?"}
+        recv_until(ws, is_phase("armed"), limit=400)
+        send_audio(ws, pcm(0.5, False))
+        stats = [m for m in sync(ws) if m["type"] == "wake_level"][-1]["stats"]
+        assert (stats["detections"], stats["confirmed"], stats["rejected"]) == (1, 0, 1)
+        ws.send_json({"type": "wake_monitor", "on": False})
+        send_audio(ws, pcm(1.0, False))
+        assert not any(m["type"] == "wake_level" for m in sync(ws))
+    # The heard text went to the open panel only, never to the activity log.
+    assert not any("Travis" in (a["detail"] or "") for a in client.get("/api/activity").json())
+
+
+def test_monitor_counts_playback_and_self_mentions(wake_client, fake_client):
+    fake_client.script("I am JARVIS, at your service.")
+    client, _ = wake_client()
+    with client.websocket_connect("/ws") as ws:
+        start(ws)
+        ws.send_json({"type": "wake_monitor", "on": True})
+        final, _ = wake_and_ask(ws)
+        finish_reply(ws, final)
+        ws.send_json({"type": "playback", "active": True})
+        send_audio(ws, pcm(0.3, False))
+        # Re-armed while JARVIS (still) talks, then it says its own name.
+        ws.send_json({"type": "chat", "text": "who are you", "source": "voice"})
+        recv_until(ws, is_type("tts_end"), limit=400)
+        send_audio(ws, wake_pcm(0.4, score=0.95) + pcm(0.4, False))
+        stats = [m for m in sync(ws) if m["type"] == "wake_level"][-1]["stats"]
+        assert stats["suppressed_self"] >= 1 and stats["during_playback"] == 0
+        assert stats["confirmed"] == 1
+
+
+def test_latency_is_reported_for_a_spoken_turn(wake_client, fake_client):
+    fake_client.script("It is noon.")
+    client, _ = wake_client()
+    with client.websocket_connect("/ws") as ws:
+        start(ws)
+        final, _ = wake_and_ask(ws)
+        assert final["stt_ms"] >= 0 and final["audio_ms"] > 0
+        ws.send_json({"type": "chat", "text": final["text"], "source": "voice"})
+        lat, _ = recv_until(ws, is_type("latency"), limit=400)
+        assert 0 <= lat["first_token_ms"] <= lat["first_audio_ms"] <= lat["total_ms"]
+
+
+def test_latency_for_a_silent_typed_turn_has_no_audio_figures(wake_client, fake_client):
+    fake_client.script("Hello.")
+    client, _ = wake_client()
+    with client.websocket_connect("/ws") as ws:
+        ws.receive_json()
+        ws.send_json({"type": "chat", "text": "hi", "source": "text"})
+        lat, _ = recv_until(ws, is_type("latency"), limit=400)
+        assert "first_audio_ms" not in lat and "total_ms" not in lat

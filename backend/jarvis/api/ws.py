@@ -12,6 +12,7 @@ Client -> server (JSON):
     {"type": "tts_preview", "text": "..."}          # speak a sample
     {"type": "tts_stop"}                            # stop speaking only
     {"type": "wake_now"}                            # wake-word mode: listen now (no phrase)
+    {"type": "wake_monitor", "on": bool}            # wake-word test panel open/closed
 Client -> server (binary): 16 kHz mono int16 little-endian microphone PCM.
 
 Server -> client (JSON):
@@ -20,7 +21,9 @@ Server -> client (JSON):
     voice_state{listening, loading}, voice_error{component, message},
     vad{event: speech_start|speech_end}, transcript{utterance, text, final},
     tts_start{speech_id, sample_rate}, tts_end{speech_id}, tts_stop{speech_id},
-    voice_settings{settings}, wake{model, score, source}, wake_rejected
+    voice_settings{settings}, wake{model, score, source}, wake_rejected,
+    wake_level{score, threshold, phase, playing, stats} and wake_check{confirmed, heard}
+    (only while the test panel is open), latency{first_token_ms, first_audio_ms, total_ms}
     (voice_state also carries mode: manual|wake and phase: off|listening|armed|awake)
 Server -> client (binary): uint32 LE speech_id + int16 LE PCM at tts_start's rate.
 """
@@ -31,6 +34,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import time
 from typing import Any
 
 import anyio
@@ -61,10 +65,11 @@ class Session:
         self._send_lock = asyncio.Lock()
         self._turn: asyncio.Task | None = None
         self.client_playing = False
+        self._latency: dict[str, Any] | None = None
         voice = self.app_state.voice
         self.listener = Listener(voice, self.send, self._on_speech_start,
                                  self.app_state.settings.recordings_dir, on_wake=self._on_wake)
-        self.speaker = Speaker(voice, self.send, self.send_bytes)
+        self.speaker = Speaker(voice, self._speaker_send, self.send_bytes)
 
     async def send(self, payload: dict[str, Any]) -> None:
         async with self._send_lock:
@@ -73,6 +78,26 @@ class Session:
     async def send_bytes(self, data: bytes) -> None:
         async with self._send_lock:
             await self.ws.send_bytes(data)
+
+    async def _speaker_send(self, payload: dict[str, Any]) -> None:
+        await self.send(payload)
+        if payload.get("type") == "tts_start":
+            await self._report_latency(audio=True)
+
+    async def _report_latency(self, audio: bool) -> None:
+        """Timing of the turn just answered, for the diagnostics panel."""
+        lat, self._latency = self._latency, None
+        if lat is None or lat.get("first_token") is None:
+            return
+        now = time.monotonic()
+        msg: dict[str, Any] = {"type": "latency",
+                               "first_token_ms": round((lat["first_token"] - lat["t0"]) * 1000)}
+        if audio:
+            msg["first_audio_ms"] = round((now - lat["t0"]) * 1000)
+            if lat.get("speech_end"):
+                msg["total_ms"] = round((now - lat["speech_end"]) * 1000)   # you stop talking -> voice
+        with contextlib.suppress(Exception):
+            await self.send(msg)
 
     @property
     def busy(self) -> bool:
@@ -165,6 +190,8 @@ class Session:
                 await self.speaker.stop(notify=True)
             prefs = self.app_state.voice.prefs
             speak = prefs.speak_replies if source == "voice" else prefs.speak_typed
+            self._latency = {"t0": time.monotonic(), "first_token": None,
+                             "speech_end": self.listener.last_speech_end if source == "voice" else None}
             self._turn = asyncio.create_task(self._run_turn(text, conv_id, speak, source == "voice"))
         elif kind == "voice_start":
             rate = msg.get("sample_rate")
@@ -193,6 +220,8 @@ class Session:
             await self.speaker.stop(notify=True)
         elif kind == "wake_now":
             await self.listener.wake_now()
+        elif kind == "wake_monitor":
+            self.listener.monitor = bool(msg.get("on"))
         else:
             await self.send({"type": "error", "message": f"Unknown message type: {kind!r}"})
 
@@ -233,9 +262,13 @@ class Session:
         try:
             async for event in self.app_state.assistant.handle_turn(text, conv_id, spoken=spoken):
                 await self.send(event)
+                kind = event["type"]
+                if kind == "delta" and self._latency is not None and self._latency["first_token"] is None:
+                    self._latency["first_token"] = time.monotonic()
+                if kind == "done" and not speak:
+                    await self._report_latency(audio=False)
                 if not speak:
                     continue
-                kind = event["type"]
                 if kind == "delta":
                     if not speaking:
                         await self.speaker.begin()

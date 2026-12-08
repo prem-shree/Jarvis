@@ -29,7 +29,11 @@ function LevelMeter({ level }: { level: () => number }) {
   );
 }
 
-export function VoicePanel({ voice, onOpenSettings }: { voice: VoiceApi; onOpenSettings: () => void }) {
+export function VoicePanel({ voice, onOpenSettings, onOpenDiagnostics }: {
+  voice: VoiceApi;
+  onOpenSettings: () => void;
+  onOpenDiagnostics: () => void;
+}) {
   const live = voice.micState === "listening" || voice.micState === "loading" || voice.micState === "paused";
   const stt = voice.status?.stt;
   const activeVoice = voice.status?.tts.voices.find((v) => v.id === voice.status?.tts.active_voice);
@@ -52,9 +56,14 @@ export function VoicePanel({ voice, onOpenSettings }: { voice: VoiceApi; onOpenS
       title="Voice"
       className="voice"
       right={
-        <button className="btn btn--ghost" onClick={onOpenSettings} aria-label="Voice settings">
-          Settings
-        </button>
+        <span className="row">
+          <button className="btn btn--ghost" onClick={onOpenDiagnostics} aria-label="Voice diagnostics">
+            Test
+          </button>
+          <button className="btn btn--ghost" onClick={onOpenSettings} aria-label="Voice settings">
+            Settings
+          </button>
+        </span>
       }
     >
       <div className={`mic-status mic-status--${state}`} role="status" aria-live="polite">

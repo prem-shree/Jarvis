@@ -20,14 +20,30 @@ It takes about 20 minutes, most of it downloads. At the end, `scripts\doctor.py`
 | | Requirement | Check |
 |---|---|---|
 | OS | Windows 10 or 11 (64-bit). macOS and Linux also work. | |
-| Python | **3.12** (3.11–3.13 work). Tick *"Add python.exe to PATH"* in the installer. | `py -3.12 --version` |
+| Python | **3.12** (3.11–3.13 work) from python.org or winget, **not** the Microsoft Store. In the python.org installer tick *"Add python.exe to PATH"*. | `py -3.12 --version` |
 | Node.js | **22 LTS** (20+ works) | `node -v` |
 | Git | any recent version | `git --version` |
-| Browser | **Chrome or Edge** (Firefox works) | |
+| Visual C++ runtime | *Microsoft Visual C++ 2015–2022 Redistributable (x64)*. The speech engines need it. Most gaming laptops already have it. | `dir C:\Windows\System32\msvcp140.dll` |
+| Browser | **Edge or Chrome** (Firefox works, but not for the JARVIS window or auto-start) | |
 | Microphone | built-in or headset. A headset gives the best results. | |
 | NVIDIA driver | optional, for GPU speech recognition. Any current Game Ready or Studio driver (R525 or newer). **No CUDA Toolkit needed.** | `nvidia-smi` |
 | Anthropic API key | from <https://console.anthropic.com/> → *API Keys* | |
 | Disk | ~1 GB without GPU support, ~1.6 GB with it | |
+
+### Installing the prerequisites on a clean Windows machine
+
+Open **PowerShell** (Start → type *PowerShell*; it doesn't need to run as administrator) and run:
+
+```powershell
+winget install -e --id Python.Python.3.12
+winget install -e --id OpenJS.NodeJS.LTS
+winget install -e --id Git.Git
+winget install -e --id Microsoft.VCRedist.2015+.x64
+```
+
+- `winget` comes with Windows 10 (21H1 and later) and Windows 11. If it's missing, install *App Installer* from the Microsoft Store, or download each installer from python.org, nodejs.org, git-scm.com and Microsoft's VC++ page.
+- Then **close PowerShell and open a new window**. The new programs are only on the PATH of windows opened after installing.
+- Windows blocks scripts by default. Every command in this guide passes `-ExecutionPolicy Bypass` for that one run, so you don't need to change any system setting.
 
 ## 2. Install
 
@@ -38,8 +54,13 @@ git checkout ccr-eb511a7d-zuv2w2        # the branch with Phases 1-3, until it i
 powershell -ExecutionPolicy Bypass -File scripts\setup.ps1
 ```
 
+If the repository is private, `git clone` opens a GitHub sign-in window (Git Credential Manager) the first time.
+
+Choose a folder without OneDrive syncing (for example `C:\dev\Jarvis`, not `Documents`). Syncing the ~1.5 GB of models and the virtual environment slows everything down and can lock files during setup.
+
 `setup.ps1` does all of the following and stops with a clear message if a step fails:
 
+0. Checks for Python, Node.js and the Visual C++ runtime, and prints the `winget` command for anything missing.
 1. Creates `.venv` (with Python 3.12 if the `py` launcher finds it) and installs the Python packages.
 2. **Detects an NVIDIA GPU.** If it finds one, it also installs `backend\requirements-gpu.txt`: NVIDIA's cuBLAS library, about 550 MB. Add `-NoGpu` to skip this.
 3. Builds the UI (`npm install`, `npm run build`).
@@ -142,12 +163,17 @@ Notes for gaming laptops:
 ## 6. Start JARVIS
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\run.ps1
+powershell -ExecutionPolicy Bypass -File scripts\run.ps1 -Open
 ```
 
-Then open **<http://127.0.0.1:8765>** in Chrome or Edge.
+`-Open` waits for the backend, then opens JARVIS in its **own window** (Edge or Chrome in app mode, no tabs or address bar).
+- The window has its own browser profile (`data\browser-profile`), separate from your normal browsing. It remembers the microphone permission you give it.
+- It may play sound without a click first. That's what lets the opt-in auto-start (section 7) start listening by itself.
+- It does **not** grant the microphone: the browser asks the first time, as usual.
+
+Without `-Open`, open **<http://127.0.0.1:8765>** in Chrome or Edge yourself.
 - Use exactly that address (or `http://localhost:8765`). Browsers only allow the microphone on secure origins, and these count.
-- Keep the PowerShell window open: it is the backend, and its log is useful when something goes wrong.
+- Keep the PowerShell window open (minimised is fine): it is the backend, and its log is useful when something goes wrong.
 
 The header should show **LINK ESTABLISHED**, and Subsystems should show everything ONLINE. *AI reasoning core* reads NO API KEY until the key is set; restart after editing `.env`.
 
@@ -164,6 +190,19 @@ The header should show **LINK ESTABLISHED**, and Subsystems should show everythi
 - **Mic button**: Phase 2 behaviour. Everything you say while the mic is on is a request.
 
 ![Voice settings: activation and wake word](screenshots/phase3-settings.png)
+
+### Start with Windows (optional, off by default)
+
+There are two separate switches:
+
+1. **Start JARVIS when you sign in.** This one is a script:
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File scripts\autostart.ps1 -Enable     # -Disable to undo; no flag shows the state
+   ```
+   It puts one shortcut, `JARVIS.lnk`, in your Startup folder (`Win+R` → `shell:startup`). The shortcut runs `run.ps1 -Open` minimised. It doesn't use the registry, a service or a scheduled task.
+2. **Open the microphone when JARVIS opens.** Voice → Settings → *Listen for the wake word as soon as JARVIS opens*.
+
+With only switch 1, JARVIS starts after sign-in with the mic **off**. With both, it starts listening for "Hey JARVIS" with no click. The mic still shows as **MIC LIVE**, the browser shows its recording indicator, and the activity log records `microphone on`.
 
 ## 8. Test checklist
 
@@ -214,6 +253,7 @@ Work through these in order. Each step says what you should see. Watch the **Act
 1. Ask by typing, with *Also speak replies to typed messages* enabled: `Please say the phrase "Hey JARVIS" three times.`
    - **Expect:** it speaks the phrase and does **not** wake or interrupt itself. While JARVIS's own voice is playing, the detector is stricter, and replies that contain the wake word suppress detection until a moment after playback ends.
 2. If your speakers are loud and JARVIS interrupts itself on ordinary speech, turn off *Interrupt JARVIS by talking* in Voice settings. Then only the wake word or Stop interrupts. Lowering the volume or using a headset also helps.
+3. For numbers instead of impressions, use **Voice → Test → Speaker test** (see [VALIDATION.md](VALIDATION.md), step 3).
 
 ### E. Settings and privacy
 
@@ -223,7 +263,7 @@ Work through these in order. Each step says what you should see. Watch the **Act
    - **Expect:** *Mic off*, the browser indicator disappears, and the activity log shows `microphone off`.
 3. `data\recordings\` should not exist (or be empty) unless you turned on *Keep recordings*.
 4. Optional: *Listen for the wake word as soon as JARVIS opens*.
-   - **Expect:** on reload the mic opens automatically, shown as MIC LIVE and logged. Chrome may ask for one click first.
+   - **Expect:** on reload the mic opens automatically, shown as MIC LIVE and logged. In the JARVIS window (`run.ps1 -Open`) it starts listening at once. In an ordinary browser tab it waits for one click (the browser's sound policy) and says so.
 
 ### F. Resilience
 
@@ -232,13 +272,17 @@ Work through these in order. Each step says what you should see. Watch the **Act
 2. Unplug your USB or headset mic while listening.
    - **Expect:** a clear "microphone was disconnected" message, and the mic turns off.
 
+### Full hardware validation
+
+To validate the GPU, wake-word accuracy, false activations through speakers, latency, privacy and auto-start on this laptop, see **[VALIDATION.md](VALIDATION.md)**. It uses the **Voice → Test** panel (live wake-word score, counts and timings) and gives a pass mark for each step.
+
 ### G. Automated tests (optional, for development)
 
 ```powershell
-cd backend; ..\.venv\Scripts\python -m pytest -q; cd ..            # 100+ tests, no API key needed
+cd backend; ..\.venv\Scripts\python -m pytest -q; cd ..            # 110+ tests, no API key needed
 cd frontend; npm run typecheck; cd ..
 npm i -g playwright; npx playwright install chromium
-node e2e\voice.e2e.cjs                                              # 11 real-browser voice scenarios
+node e2e\voice.e2e.cjs                                              # 13 real-browser voice scenarios
 ```
 
 ## 9. Troubleshooting
@@ -246,6 +290,10 @@ node e2e\voice.e2e.cjs                                              # 11 real-br
 | Symptom | What to do |
 |---|---|
 | Doctor: `NOT READY` | Fix each `[FAIL]` line from top to bottom. Each one names the command to run. |
+| `DLL load failed` importing ctranslate2 or onnxruntime | Install the Visual C++ runtime (section 1), open a new PowerShell window, then try again. |
+| `setup.ps1` can't create `.venv` / "Python was not found" | `python` is the Microsoft Store alias. Install Python with winget (section 1). Optionally turn the alias off: Settings → Apps → Advanced app settings → App execution aliases. |
+| `npm` or `git` "is not recognized" | Open a new PowerShell window after installing; reinstall if it persists. |
+| JARVIS window doesn't open with `-Open` | Edge/Chrome not found: open <http://127.0.0.1:8765> yourself. The backend log says which way it tried. |
 | "Microphone access was blocked" | Browser site settings (padlock) and the Windows microphone privacy settings (section 7). |
 | Mic chip red but nothing is heard | Select the right microphone in Voice settings. Check the Voice panel level meter moves when you talk. |
 | Wake word rarely triggers | Raise **Sensitivity** (Voice settings), speak toward the mic, or use a headset. Check that the Recognition row isn't showing an error. |

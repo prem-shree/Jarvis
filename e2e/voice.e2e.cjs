@@ -343,6 +343,48 @@ async function scenario(name, fn) {
     await browser.close();
   });
 
+  await scenario("diagnostics: live wake score, counts, latency and speaker test", async () => {
+    await setPrefs({ activation: "wake_word", followup_s: 0, wake_autostart: false });
+    const { browser, page, errors } = await launch({ wav: "wake.wav" });
+    await page.click("button.mic");
+    await page.waitForSelector(".mic-status--armed", { timeout: 15000 });
+    await page.click("button[aria-label=\"Voice diagnostics\"]");
+    await page.waitForSelector(".score-meter", { timeout: 5000 });
+    // "Hey Jarvis, what is the capital of France?" plays at ~10 s.
+    await waitFor(async () => (await page.textContent("[data-testid=diag-confirmed]")).trim() === "1", 25000, "a confirmed wake");
+    await page.waitForSelector(".diag-checks li.ok", { timeout: 5000 });
+    await waitFor(async () => /\d/.test(await page.textContent("[data-testid=diag-total]")), 30000, "latency figures");
+    const stt = await page.textContent("[data-testid=diag-stt]");
+    if (!/\(.* audio\)/.test(stt)) throw new Error(`stt latency: ${stt}`);
+    await page.waitForSelector(".mic-status--armed", { timeout: 20000 });
+    await page.waitForTimeout(500);
+    await page.screenshot({ path: path.join(SHOTS, "diagnostics.png") });
+    await page.click("text=Speaker test");
+    await page.waitForSelector(".mic-status--speaking", { timeout: 10000 });
+    await page.waitForSelector(".mic-status--speaking", { state: "detached", timeout: 30000 });
+    await page.waitForTimeout(1500);
+    const during = (await page.textContent("[data-testid=diag-during-playback]")).trim();
+    if (during !== "0") throw new Error(`woke during the speaker test: ${during}`);
+    if ((await userMessages(page)).length !== 1) throw new Error("the speaker test became a request");
+    const acts = await activity();
+    // The text heard while checking the wake word is shown in the panel only.
+    if (acts.some((a) => a.startsWith("wake word") && /capital|france/i.test(a))) throw new Error("heard text logged");
+    if (errors.length) throw new Error("page errors: " + errors.join("; "));
+    await page.keyboard.press("Escape");
+    await page.click("button.mic");
+    await browser.close();
+  });
+
+  await scenario("opt-in auto-start in the JARVIS window (run.ps1 -Open): listening without a click", async () => {
+    await setPrefs({ activation: "wake_word", wake_autostart: true });
+    // The app window is started with the same autoplay flag as jarvis/launcher.py.
+    const { browser, page } = await launch({ wav: "question.wav", autoplay: true });
+    await page.waitForSelector(".mic-status--armed", { timeout: 15000 });
+    if (await page.$(".voice-notice >> text=/click anywhere/i")) throw new Error("still asked for a click");
+    await setPrefs({ wake_autostart: false });
+    await browser.close();
+  });
+
   await setPrefs({ activation: "wake_word", followup_s: 6, wake_autostart: false });
   await stopServer();
   const failed = results.filter((r) => r[1] === "FAIL");

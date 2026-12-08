@@ -117,6 +117,27 @@ export interface Health {
   uptime_s: number;
 }
 
+/** Wake-word test counters (numbers only), reset whenever the mic is switched on. */
+export interface WakeStats {
+  listened_s: number;
+  detections: number;
+  confirmed: number;
+  rejected: number;
+  manual: number;
+  during_playback: number;
+  suppressed_self: number;
+  max_idle: number;
+  max_playback: number;
+}
+
+export interface Latency {
+  stt_ms?: number;
+  audio_ms?: number;
+  first_token_ms?: number;
+  first_audio_ms?: number;
+  total_ms?: number;
+}
+
 export type ServerEvent =
   | { type: "hello"; assistant: string; admin_title: string; model: string; llm_key_configured: boolean }
   | { type: "conversation"; conversation: Conversation }
@@ -141,7 +162,25 @@ export type ServerEvent =
   | { type: "wake"; model: string; score: number; source: "voice" | "manual" }
   | { type: "wake_rejected" }
   | { type: "vad"; event: "speech_start" | "speech_end"; utterance: number; reason?: string }
-  | { type: "transcript"; utterance: number; text: string; final: boolean; discarded?: boolean }
+  | {
+      type: "transcript";
+      utterance: number;
+      text: string;
+      final: boolean;
+      discarded?: boolean;
+      stt_ms?: number;
+      audio_ms?: number;
+    }
+  | {
+      type: "wake_level";
+      score: number;
+      threshold: number;
+      phase: VoicePhase;
+      playing: boolean;
+      stats: WakeStats;
+    }
+  | { type: "wake_check"; confirmed: boolean; heard: string }
+  | { type: "latency"; first_token_ms: number; first_audio_ms?: number; total_ms?: number }
   | { type: "tts_start"; speech_id: number; sample_rate: number; voice: string }
   | { type: "tts_end"; speech_id: number }
   | { type: "tts_stop"; speech_id: number }

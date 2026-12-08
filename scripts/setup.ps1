@@ -11,6 +11,29 @@ function Check([string]$step) {
     if ($LASTEXITCODE -ne 0) { throw "$step failed (exit code $LASTEXITCODE). See the messages above." }
 }
 
+# Prerequisites, with the fix for each (see docs\SETUP_AND_TESTING.md, section 1).
+$missing = @()
+if (-not (Get-Command py -ErrorAction SilentlyContinue) -and -not (Get-Command python -ErrorAction SilentlyContinue)) {
+    $missing += "Python 3.12:  winget install -e --id Python.Python.3.12"
+}
+if (-not (Get-Command npm -ErrorAction SilentlyContinue)) {
+    $missing += "Node.js LTS:  winget install -e --id OpenJS.NodeJS.LTS"
+}
+if (-not (Test-Path "$env:SystemRoot\System32\msvcp140.dll")) {
+    $missing += "Visual C++ runtime (needed by the speech engines):  winget install -e --id Microsoft.VCRedist.2015+.x64"
+}
+if ($missing) {
+    Write-Host "Missing prerequisites:" -ForegroundColor Yellow
+    $missing | ForEach-Object { Write-Host "  - $_" }
+    throw "Install the above, open a NEW PowerShell window (so PATH is refreshed), and run setup again."
+}
+if (Get-Command python -ErrorAction SilentlyContinue) {
+    $pyPath = (Get-Command python).Source
+    if ($pyPath -like "*WindowsApps*" -and -not (Get-Command py -ErrorAction SilentlyContinue)) {
+        Write-Host "Note: 'python' is the Microsoft Store alias. If venv creation fails, install Python from python.org or winget." -ForegroundColor Yellow
+    }
+}
+
 if (-not (Test-Path .venv)) {
     Write-Host "Creating the Python virtual environment..."
     if (Get-Command py -ErrorAction SilentlyContinue) {
@@ -63,4 +86,4 @@ Write-Host ""
 Write-Host "Checking the installation..."
 .\.venv\Scripts\python.exe scripts\doctor.py --quick
 Write-Host ""
-Write-Host "Setup complete. Start JARVIS with: powershell -ExecutionPolicy Bypass -File scripts\run.ps1"
+Write-Host "Setup complete. Start JARVIS with: powershell -ExecutionPolicy Bypass -File scripts\run.ps1 -Open"

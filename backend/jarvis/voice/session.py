@@ -104,6 +104,33 @@ def strip_wake_phrase(text: str, keywords: list[str], search_words: int = 1) -> 
     return text
 
 
+class WakeStats:
+    """Counters for validating the wake word on real hardware (the test panel).
+
+    Only numbers: no audio and no text. Reset each time the mic is switched on.
+    """
+
+    def __init__(self) -> None:
+        self.armed_samples = 0         # audio checked while waiting for the wake word
+        self.detections = 0            # detector fired (voice), before confirmation
+        self.confirmed = 0
+        self.rejected = 0              # near-misses stopped by speech recognition
+        self.manual = 0                # "Talk now" / hotkey
+        self.during_playback = 0       # detections while JARVIS was talking
+        self.suppressed_self = 0       # high scores ignored because JARVIS said the phrase
+        self.max_idle = 0.0            # highest score that did not wake, JARVIS silent
+        self.max_playback = 0.0        # highest score that did not wake, JARVIS talking
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"listened_s": round(self.armed_samples / SAMPLE_RATE, 1), "detections": self.detections,
+                "confirmed": self.confirmed, "rejected": self.rejected, "manual": self.manual,
+                "during_playback": self.during_playback, "suppressed_self": self.suppressed_self,
+                "max_idle": round(self.max_idle, 3), "max_playback": round(self.max_playback, 3)}
+
+
+MONITOR_EVERY = 4                # detector steps (80 ms each) per wake_level message
+
+
 def contains_wake_phrase(text: str, keywords: list[str]) -> bool:
     return bool(keywords) and strip_wake_phrase(text, keywords, search_words=12) != text.strip()
 
@@ -159,6 +186,11 @@ class Listener:
         self._verify_task: asyncio.Task | None = None
         self._discard_through = 0    # utterances belonging to a rejected wake
         self.last_score = 0.0
+        self.stats = WakeStats()
+        self.monitor = False         # the wake-word test panel is open
+        self._monitor_peak = 0.0
+        self._monitor_steps = 0
+        self.last_speech_end: float | None = None   # monotonic time, for latency figures
 
     @property
     def strict(self) -> bool:
@@ -210,6 +242,7 @@ class Listener:
         self._refractory_until = 0
         self._last_playing = self._last_risky = -10 ** 9
         self._history, self._history_len = [], 0
+        self.stats = WakeStats()
         self.phase = "armed" if self.mode == "wake" else "listening"
         self.active = True
         await self.send(self._state())
@@ -227,6 +260,10 @@ class Listener:
         self.phase = "off"
         self.segmenter.reset()
         self._rest = np.zeros(0, dtype=np.float32)
+        # Mic off means off: speech still being transcribed is dropped rather
+        # than turning into a request after the user switched the mic off.
+        for t in list(self._tasks):
+            t.cancel()
         if self._interim_task:
             self._interim_task.cancel()
         if was:
@@ -244,6 +281,7 @@ class Listener:
         """Wake without the phrase (the "talk now" button)."""
         if not self.active or self.mode != "wake":
             return False
+        self.stats.manual += 1
         await self._wake(1.0, source=source, replay=False)
         return True
 
@@ -259,7 +297,15 @@ class Listener:
         except Exception:
             log.exception("wake verification failed")
             text = ""
-        if contains_wake_phrase(text, self._keywords):
+        confirmed = contains_wake_phrase(text, self._keywords)
+        if confirmed:
+            self.stats.confirmed += 1
+        else:
+            self.stats.rejected += 1
+        if self.monitor:
+            # Shown only in the open test panel, never logged or stored.
+            await self.send({"type": "wake_check", "confirmed": confirmed, "heard": text.strip()[:200]})
+        if confirmed:
             return True
         if self.active and self.phase == "awake":
             # Drop the utterance in progress and anything already queued:
@@ -292,17 +338,54 @@ class Listener:
             if self.self_wake_risk:
                 self._last_risky = self._clock
         self._remember(samples)
+        if self.phase == "armed":
+            self.stats.armed_samples += len(pcm)
         scores = self._detector.process(pcm)
         if scores:
             self.last_score = max(scores)
+            self._monitor_peak = max(self._monitor_peak, self.last_score)
+            if self.monitor:
+                await self._report_level(len(scores))
         for score in scores:
             if self._should_wake(score):
+                if self.playing:
+                    self.stats.during_playback += 1
                 await self._wake(score)
                 return          # the replay already covered this frame
+        if scores:
+            self._track(scores)  # scores that did not wake: the margin against false wakes
         if self.phase == "awake":
             await self._segment(samples)
             if self.active:
                 await self._maybe_rearm()
+
+    def _track(self, scores: list[float]) -> None:
+        peak = max(scores)
+        if self.phase != "armed":
+            return
+        talking = self.playing or self._clock - self._last_playing < PLAYBACK_GUARD_TAIL_S * SAMPLE_RATE
+        if talking:
+            self.stats.max_playback = max(self.stats.max_playback, peak)
+        else:
+            self.stats.max_idle = max(self.stats.max_idle, peak)
+
+    def effective_threshold(self) -> float:
+        """The score needed to wake right now (raised while JARVIS talks)."""
+        threshold = sensitivity_to_threshold(self.engines.prefs.wake_sensitivity)
+        tail = PLAYBACK_GUARD_TAIL_S * SAMPLE_RATE
+        if self.playing or self._clock - self._last_playing < tail:
+            threshold += (1.0 - threshold) * 0.5   # echo of JARVIS's voice: be stricter
+        return threshold
+
+    async def _report_level(self, steps: int) -> None:
+        self._monitor_steps += steps
+        if self._monitor_steps < MONITOR_EVERY:
+            return
+        self._monitor_steps = 0
+        peak, self._monitor_peak = self._monitor_peak, 0.0
+        await self.send({"type": "wake_level", "score": round(peak, 3),
+                         "threshold": round(self.effective_threshold(), 3), "phase": self.phase,
+                         "playing": self.playing, "stats": self.stats.as_dict()})
 
     def _remember(self, samples: np.ndarray) -> None:
         self._history.append(samples)
@@ -316,12 +399,12 @@ class Listener:
             return False
         if self.phase == "awake" and not self.busy:
             return False                 # already listening to the user
-        threshold = sensitivity_to_threshold(self.engines.prefs.wake_sensitivity)
+        threshold = self.effective_threshold()
         tail = PLAYBACK_GUARD_TAIL_S * SAMPLE_RATE
         if self._clock - self._last_risky < tail or (self.playing and self.self_wake_risk):
+            if score >= threshold:
+                self.stats.suppressed_self += 1
             return False                 # JARVIS itself is saying the wake word
-        if self.playing or self._clock - self._last_playing < tail:
-            threshold += (1.0 - threshold) * 0.5   # echo of JARVIS's voice: be stricter
         return score >= threshold
 
     async def _wake(self, score: float, source: str = "voice", replay: bool = True) -> None:
@@ -336,6 +419,7 @@ class Listener:
         self._wake_utterance = self._utterance + 1
         self._verify_task = None
         if source == "voice":
+            self.stats.detections += 1
             replayed = np.concatenate(self._history) if self._history else np.zeros(0, np.float32)
             self._verify_task = self._spawn(self._verify(replayed))
         await self.send({"type": "wake", "model": self.engines.prefs.wake_model,
@@ -390,6 +474,7 @@ class Listener:
             elif event.kind == "end":
                 if self._interim_task:
                     self._interim_task.cancel()
+                self.last_speech_end = time.monotonic()
                 await self.send({"type": "vad", "event": "speech_end", "utterance": self._utterance,
                                  "reason": event.reason})
                 self._pending_finals += 1
@@ -436,6 +521,7 @@ class Listener:
 
     async def _final(self, utt: int, audio: np.ndarray) -> None:
         try:
+            t0 = time.monotonic()
             try:
                 text = await asyncio.to_thread(self.engines.stt.transcribe, audio, True)
             except Exception as exc:
@@ -443,6 +529,7 @@ class Listener:
                 await self.send({"type": "voice_error", "component": "stt",
                                  "message": f"Transcription failed: {exc}"})
                 text = ""
+            stt_ms = round((time.monotonic() - t0) * 1000)
             if utt == self._wake_utterance and self._verify_task is not None:
                 # Don't let a request out before the wake itself is confirmed.
                 with contextlib.suppress(Exception):
@@ -466,7 +553,9 @@ class Listener:
                     # keep listening for the request.
                     self._awake_until = self._clock + int(WAKE_LISTEN_S * SAMPLE_RATE)
                     self._wake_utterance = self._utterance + 1
-            await self.send({"type": "transcript", "utterance": utt, "text": text, "final": True})
+            await self.send({"type": "transcript", "utterance": utt, "text": text, "final": True,
+                             "stt_ms": stt_ms,
+                             "audio_ms": round(len(audio) / SAMPLE_RATE * 1000)})
         finally:
             self._pending_finals = max(0, self._pending_finals - 1)
 

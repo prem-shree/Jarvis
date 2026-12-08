@@ -89,6 +89,33 @@ def test_audio_is_ignored_until_mic_enabled_and_after_disable(voice_client):
     assert engines.stt.calls == []
 
 
+def test_switching_the_mic_off_drops_speech_still_being_transcribed(settings, fake_client):
+    import threading
+
+    release = threading.Event()
+
+    class SlowSTT(FakeSTT):
+        def transcribe(self, audio, final=True):
+            release.wait(5)
+            return super().transcribe(audio, final)
+
+    client, _ = make_client(settings, fake_client, stt=SlowSTT(text="delete everything"))
+    with client, client.websocket_connect("/ws") as ws:
+        start_voice(ws)
+        speak(ws)
+        recv_until(ws, lambda m: m["type"] == "vad" and m["event"] == "speech_end")
+        ws.send_json({"type": "voice_stop"})          # off while it is still being transcribed
+        recv_until(ws, lambda m: m["type"] == "voice_state" and not m["listening"])
+        release.set()
+        ws.send_json({"type": "ping"})
+        _, seen = recv_until(ws, is_type("pong"))
+        import time
+        time.sleep(0.2)
+        ws.send_json({"type": "ping"})
+        _, more = recv_until(ws, is_type("pong"))
+        assert not any(m["type"] == "transcript" and m.get("text") for m in seen + more)
+
+
 def test_malformed_audio_frames_are_ignored(voice_client):
     client, _ = voice_client
     with client.websocket_connect("/ws") as ws:

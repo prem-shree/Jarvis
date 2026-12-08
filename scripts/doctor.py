@@ -7,7 +7,8 @@
 Checks Python and packages, .env / API key (never printed), the UI build,
 speech + wake-word models, a real Piper -> Whisper round trip, wake-word
 detection, the NVIDIA GPU (driver, CUDA libraries, a crash-safe self-test and
-a CPU-vs-GPU speed comparison) and, with --live, Claude itself.
+a CPU-vs-GPU speed comparison), privacy settings (read-only) and, with
+--live, Claude itself.
 Exit code 0 = ready, 1 = something needs fixing (see FAIL lines).
 """
 
@@ -224,6 +225,7 @@ def check_gpu(s, found, benchmark: bool) -> None:
 
     audio = speech_sample(s, "Hey Jarvis, remind me to call my mother tomorrow at nine in the morning.")
     timings = {}
+    seconds = len(audio) / 16000
     for device, compute in (("cpu", "int8"), ("cuda", "float16")):
         stt = SpeechToText(s.models_dir, s.stt_model, device, compute, s.stt_language)
         stt.load()
@@ -232,10 +234,58 @@ def check_gpu(s, found, benchmark: bool) -> None:
         for _ in range(3):
             text = stt.transcribe(audio, True)
         timings[device] = (time.perf_counter() - t0) / 3
-        report("ok", f"Whisper {s.stt_model} on {device.upper()}", f"{timings[device] * 1000:.0f} ms per sentence: \"{text}\"")
+        report("ok", f"Whisper {s.stt_model} on {device.upper()}", f"{timings[device] * 1000:.0f} ms for {seconds:.1f} s of speech: \"{text}\"")
     report("info", "GPU speed-up", f"{timings['cpu'] / timings['cuda']:.1f}x. "
            "With a GPU, a larger model is affordable: download_models.py --whisper small.en "
            "and set JARVIS_STT_MODEL=small.en")
+
+
+def check_privacy(s) -> None:
+    """What JARVIS is set to do with the microphone, from the saved settings."""
+    section("Privacy")
+    import json
+    import sqlite3
+
+    from jarvis.voice.prefs import SETTINGS_KEY, VoicePrefs
+
+    stored = {}
+    if s.db_path.exists():
+        try:
+            con = sqlite3.connect(f"file:{s.db_path}?mode=ro", uri=True)   # read-only: changes nothing
+            row = con.execute("SELECT value FROM settings WHERE key = ?", (SETTINGS_KEY,)).fetchone()
+            con.close()
+            stored = json.loads(row[0]) if row else {}
+        except (sqlite3.Error, ValueError) as exc:
+            if "no such table" not in str(exc):      # a fresh database: nothing saved yet
+                report("warn", "Couldn't read saved voice settings", str(exc))
+    try:
+        prefs = VoicePrefs(**stored)
+    except ValueError:
+        prefs = VoicePrefs()
+    source = "from your saved settings" if stored else "default; nothing saved yet"
+    if prefs.retain_audio:
+        report("warn", "Keep recordings is ON", f"utterances are saved to {s.recordings_dir}")
+    else:
+        report("ok", "Keep recordings is off", f"no audio is written to disk ({source})")
+    wavs = list(s.recordings_dir.glob("*.wav")) if s.recordings_dir.exists() else []
+    if wavs:
+        size = sum(f.stat().st_size for f in wavs) / 1e6
+        report("info", f"{len(wavs)} earlier recording(s) on disk ({size:.1f} MB)",
+               f"delete {s.recordings_dir} to remove them")
+    else:
+        report("ok", "No recordings on disk", str(s.recordings_dir))
+    if prefs.activation == "wake_word":
+        report("info", "Activation: wake word", "the detector and the confirmation step run on this computer; "
+               "only the transcribed request text is sent to Claude")
+    else:
+        report("info", "Activation: mic button", "every transcribed utterance while the mic is on is a request")
+    report("info", "Mic opens automatically when JARVIS opens",
+           "yes (you opted in)" if prefs.activation == "wake_word" and prefs.wake_autostart else "no")
+    if s.host in ("127.0.0.1", "localhost", "::1"):
+        report("ok", f"Server bound to {s.host}", "not reachable from other machines")
+    if sys.platform == "win32":
+        link = Path(os.environ.get("APPDATA", "")) / r"Microsoft\Windows\Start Menu\Programs\Startup\JARVIS.lnk"
+        report("info", "Starts with Windows", "yes (scripts\\autostart.ps1 -Disable to stop)" if link.exists() else "no")
 
 
 def check_live(s) -> None:
@@ -289,6 +339,7 @@ def main() -> int:
     if not args.quick:
         check_speech(s, found)
     check_gpu(s, found, benchmark=not args.quick)
+    check_privacy(s)
     if args.live:
         check_live(s)
     else:

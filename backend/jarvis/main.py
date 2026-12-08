@@ -32,6 +32,11 @@ def create_app(
     voice_engines: VoiceEngines | None = None,
 ) -> FastAPI:
     settings = settings or get_settings()
+    # The UI served by this process must always be allowed to connect, also
+    # on a non-default port (JARVIS_PORT).
+    for origin in (f"http://127.0.0.1:{settings.port}", f"http://localhost:{settings.port}"):
+        if origin not in settings.allowed_origins:
+            settings.allowed_origins = [*settings.allowed_origins, origin]
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -74,13 +79,30 @@ def create_app(
     return app
 
 
-def run() -> None:
+def run(argv: list[str] | None = None) -> None:
+    import argparse
+
     import uvicorn
+
+    parser = argparse.ArgumentParser(prog="python -m jarvis.main")
+    parser.add_argument("--open", action="store_true",
+                        help="open the JARVIS window (Edge/Chrome app mode) once the server is up")
+    args = parser.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)-7s %(name)s: %(message)s")
     settings = get_settings()
     if settings.host not in ("127.0.0.1", "localhost", "::1"):
         log.warning("Binding to %s exposes JARVIS beyond this machine.", settings.host)
+    if args.open:
+        from jarvis.launcher import open_when_ready, open_window, wait_until_up
+
+        url = f"http://127.0.0.1:{settings.port}"
+        profile = settings.db_path.parent / "browser-profile"
+        if wait_until_up(url, timeout=0.5):
+            # Already running (the window was closed, the server wasn't): just reopen it.
+            log.info("JARVIS is already running; opened it in the %s.", open_window(url, profile))
+            return
+        open_when_ready(url, profile)
     uvicorn.run(create_app(settings), host=settings.host, port=settings.port, log_level="info")
 
 

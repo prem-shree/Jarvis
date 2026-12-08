@@ -7,6 +7,7 @@ import { ModulesPanel } from "./components/ModulesPanel";
 import { SessionsPanel } from "./components/SessionsPanel";
 import { TelemetryPanel } from "./components/TelemetryPanel";
 import { VoicePanel } from "./components/VoicePanel";
+import { VoiceDiagnostics } from "./components/VoiceDiagnostics";
 import { VoiceSettings } from "./components/VoiceSettings";
 import { Waveform } from "./components/Waveform";
 import { useJarvisSocket } from "./hooks/useJarvisSocket";
@@ -46,6 +47,7 @@ export function App() {
   activeIdRef.current = activeId;
   const voiceRef = useRef<VoiceApi | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [diagOpen, setDiagOpen] = useState(false);
 
   const refreshLists = useCallback(() => {
     api.conversations().then(setConversations).catch(() => {});
@@ -265,7 +267,7 @@ export function App() {
             uptimeS={health?.uptime_s ?? null}
             effort={health?.effort ?? null}
           />
-          <VoicePanel voice={voice} onOpenSettings={() => setSettingsOpen(true)} />
+          <VoicePanel voice={voice} onOpenSettings={() => setSettingsOpen(true)} onOpenDiagnostics={() => setDiagOpen(true)} />
           <ModulesPanel
             llmReady={llmReady}
             sttReady={voice.status ? voice.status.stt.installed : null}
@@ -277,6 +279,7 @@ export function App() {
         </aside>
       </main>
       {settingsOpen && <VoiceSettings voice={voice} onClose={() => setSettingsOpen(false)} />}
+      {diagOpen && <VoiceDiagnostics voice={voice} onClose={() => setDiagOpen(false)} />}
     </div>
   );
 }

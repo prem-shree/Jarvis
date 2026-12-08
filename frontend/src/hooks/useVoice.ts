@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
-import type { ServerEvent, VoiceMode, VoicePhase, VoicePrefs, VoiceStatus } from "../lib/types";
+import type { Latency, ServerEvent, VoiceMode, VoicePhase, VoicePrefs, VoiceStatus, WakeStats } from "../lib/types";
 import { MicCapture, classifyMicError, listMicrophones } from "../lib/voice/MicCapture";
 import { SpeechPlayer } from "../lib/voice/SpeechPlayer";
 import type { LinkState } from "./useJarvisSocket";
@@ -15,6 +15,17 @@ import type { LinkState } from "./useJarvisSocket";
  * error      something failed; mic released
  */
 export type MicState = "off" | "requesting" | "loading" | "listening" | "paused" | "error";
+
+export interface WakeMonitor {
+  score: number;
+  threshold: number;
+  playing: boolean;
+  stats: WakeStats | null;
+  /** Recent detector outcomes, newest first (test panel only; never stored). */
+  checks: { at: number; confirmed: boolean; heard: string }[];
+}
+
+const EMPTY_MONITOR: WakeMonitor = { score: 0, threshold: 0.5, playing: false, stats: null, checks: [] };
 
 export const DEFAULT_PREFS: VoicePrefs = {
   voice: "",
@@ -56,6 +67,9 @@ export function useVoice({ link, send, sendBinary, onFinalTranscript }: Options)
   const [phase, setPhaseRaw] = useState<VoicePhase>("off");
   const [prefsLoaded, setPrefsLoaded] = useState(false);
   const [needsGesture, setNeedsGesture] = useState(false);
+  const [monitor, setMonitor] = useState<WakeMonitor>(EMPTY_MONITOR);
+  const [latency, setLatency] = useState<Latency>({});
+  const monitorOn = useRef(false);
 
   const micRef = useRef<MicCapture | null>(null);
   const playerRef = useRef<SpeechPlayer>(new SpeechPlayer());
@@ -242,6 +256,18 @@ export function useVoice({ link, send, sendBinary, onFinalTranscript }: Options)
     if (p.activation === "wake_word" && p.wake_autostart && micStateRef.current === "off") void startMic(true);
   }, [prefsLoaded, link, startMic]);
 
+  /** Wake-word test panel: ask the backend for live detector scores. */
+  const setMonitoring = useCallback((on: boolean) => {
+    monitorOn.current = on;
+    if (on) setMonitor(EMPTY_MONITOR);
+    send({ type: "wake_monitor", on });
+  }, [send]);
+
+  // A new backend session (reconnect, mic restart) needs to be told again.
+  useEffect(() => {
+    if (link === "online" && monitorOn.current) send({ type: "wake_monitor", on: true });
+  }, [link, send]);
+
   /** Wake-word mode: take a request now, without saying the phrase. */
   const talkNow = useCallback(() => {
     void playerRef.current.unlock();
@@ -257,6 +283,11 @@ export function useVoice({ link, send, sendBinary, onFinalTranscript }: Options)
   const preview = useCallback(() => {
     void playerRef.current.unlock();
     send({ type: "tts_preview" });
+  }, [send]);
+
+  const speakTest = useCallback((text: string) => {
+    void playerRef.current.unlock();
+    send({ type: "tts_preview", text });
   }, [send]);
 
   /** Returns true if the event belonged to the voice subsystem. */
@@ -283,6 +314,18 @@ export function useVoice({ link, send, sendBinary, onFinalTranscript }: Options)
         setPhaseRaw("awake");
         if (player.playing) player.stop(); // "Hey JARVIS" while it talks: stop at once
         if (prefsRef.current.wake_chime) player.chime("wake");
+        return true;
+      case "wake_level":
+        setMonitor((m) => ({ ...m, score: e.score, threshold: e.threshold, playing: e.playing, stats: e.stats }));
+        return true;
+      case "wake_check":
+        setMonitor((m) => ({
+          ...m,
+          checks: [{ at: Date.now(), confirmed: e.confirmed, heard: e.heard }, ...m.checks].slice(0, 8),
+        }));
+        return true;
+      case "latency":
+        setLatency((l) => ({ ...l, ...e }));
         return true;
       case "wake_rejected":
         setPartial("");
@@ -313,7 +356,10 @@ export function useVoice({ link, send, sendBinary, onFinalTranscript }: Options)
           setPartial(e.text);
         } else {
           setPartial("");
-          if (e.text.trim()) finalRef.current(e.text.trim());
+          if (e.text.trim()) {
+            setLatency({ stt_ms: e.stt_ms, audio_ms: e.audio_ms });
+            finalRef.current(e.text.trim());
+          }
         }
         return true;
       case "tts_start":
@@ -369,6 +415,9 @@ export function useVoice({ link, send, sendBinary, onFinalTranscript }: Options)
     wakeLabel:
       status?.wake.models.find((m) => m.id === prefs.wake_model)?.label ?? status?.wake.active_label ?? "Hey JARVIS",
     talkNow,
+    monitor,
+    setMonitoring,
+    latency,
     micError,
     notice,
     dismissNotice: () => setNotice(null),
@@ -384,6 +433,7 @@ export function useVoice({ link, send, sendBinary, onFinalTranscript }: Options)
     selectMic,
     updatePrefs,
     preview,
+    speakTest,
     stopSpeaking,
     handleEvent,
     handleBinary,

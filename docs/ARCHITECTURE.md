@@ -182,6 +182,15 @@ The wake word runs **inside the Listener on the audio stream it already receives
 
 The child process is there because a missing CUDA library can abort a process from native code rather than raise. CTranslate2 needs only the driver plus cuBLAS 12: the Windows wheel bundles cuDNN 9 and the Linux library links it statically. `requirements-gpu.txt` provides cuBLAS through NVIDIA's pip package, and `voice/gpu.py` makes it findable: `add_dll_directory`/`PATH` on Windows, a global preload on Linux.
 
+### Launch and start-up
+
+- `python -m jarvis.main --open` (`run.ps1 -Open`) starts a thread, `jarvis/launcher.py`, that polls `/api/health` and then starts Edge or Chrome in **app mode**. The window uses a dedicated profile (`data/browser-profile`) and `--autoplay-policy=no-user-gesture-required`.
+  - That flag affects **sound output only**. It lets the opt-in wake-word auto-start run its audio graph without a click. Microphone permission is untouched: no fake-UI or auto-grant flags are used, and a test asserts this.
+  - If JARVIS is already running, `--open` only reopens the window.
+- `scripts/autostart.ps1 -Enable` adds one shortcut to the user's Startup folder, which runs `run.ps1 -Open` minimised; `-Disable` removes it.
+  - Whether the **microphone** opens on start-up is a separate opt-in setting (`wake_autostart`).
+  - JARVIS starting with Windows never implies the mic opening.
+
 ### Privacy
 
 - **Waiting for the wake word:** each 80 ms of audio becomes features and a score and is dropped. The only audio kept is a 2 s in-memory ring buffer, which is overwritten continuously. Whisper runs only on a detection, to confirm it. An unconfirmed wake is logged *without* any of its words.
@@ -189,6 +198,8 @@ The child process is there because a missing CUDA library can abort a process fr
 - Opt-in `retain_audio` writes a WAV file per recognised utterance to `data/recordings/` (git-ignored). Turning it on or off is written to the activity log.
 - The mic is not turned on automatically: it starts off on every page load and on every backend start. The single exception is the opt-in *Listen for the wake word as soon as JARVIS opens* (off by default). It is shown as MIC LIVE and logged like any mic start. Turning it on or off is logged with the reason (user, or connection closed).
 - While the mic is open, the HUD shows a red **MIC LIVE** chip in the header, a red mic button, and a LIVE badge in the Voice panel. The browser shows its own recording indicator as well.
+- Switching the mic off cancels transcriptions still in progress, so speech captured just before cannot become a request afterwards.
+- The diagnostics panel's counters are numbers only. The text Whisper heard at a detection is sent to the panel only while it is open, and is never logged or stored.
 - Speech models run from local files under `models/`. Network access happens only during the explicit `scripts/download_models.py` step; nothing is downloaded at runtime.
 
 ## WebSocket protocol
@@ -212,12 +223,16 @@ The child process is there because a missing CUDA library can abort a process fr
 | → | `playback` | `active`: whether the UI is currently playing speech |
 | → | `tts_preview` / `tts_stop` | optional `text` / none |
 | → | `wake_now` | none: wake-word mode, take a request without the phrase ("Talk now") |
+| → | `wake_monitor` | `on`: the Voice → Test panel is open (enables `wake_level` / `wake_check`) |
+| ← | `wake_level` | every ~320 ms while monitoring: peak `score`, effective `threshold`, `phase`, `playing`, `stats` (counts only) |
+| ← | `wake_check` | while monitoring: `confirmed`, `heard` (what Whisper heard at a detection; shown in the panel, never logged) |
+| ← | `latency` | after a turn: `first_token_ms`, plus `first_audio_ms` and `total_ms` (end of speech → first audio) when spoken |
 | ← | `voice_state` | `listening`, `loading`, `mode` (manual or wake), `phase` (off, listening, armed or awake), `wake_model`, `reason` (`timeout` or `not_confirmed`) |
 | ← | `wake` | `model`, `score`, `source` (`voice` or `manual`) |
 | ← | `wake_rejected` | none: the detection wasn't confirmed; the Listener re-armed |
 | ← | `voice_error` | `component` (mic, stt, tts, vad or wake), `message` |
 | ← | `vad` | `event` (speech_start or speech_end), `utterance` |
-| ← | `transcript` | `utterance`, `text`, `final`; `discarded` when it belonged to an unconfirmed wake |
+| ← | `transcript` | `utterance`, `text`, `final`; `discarded` when it belonged to an unconfirmed wake; finals carry `stt_ms`, `audio_ms` |
 | ← | `tts_start` / `tts_end` / `tts_stop` | `speech_id`; `tts_start` also carries `sample_rate` and `voice` |
 | ← | *binary* | `uint32` speech_id, then int16 PCM at `tts_start.sample_rate` |
 | ← | `voice_settings` | the new settings, broadcast to every connected UI after a change |

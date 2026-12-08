@@ -4,7 +4,7 @@ A personal AI assistant that runs locally, with a cinematic HUD interface, a Pyt
 
 ![JARVIS HUD](docs/screenshots/phase1-hud.png)
 
-**Status: Phases 1–3 of 8 are complete.** New here? Follow **[docs/SETUP_AND_TESTING.md](docs/SETUP_AND_TESTING.md)**: install, API key, GPU check, and a step-by-step test checklist.
+**Status: Phases 1–3 of 8 are complete.** New here? Follow **[docs/SETUP_AND_TESTING.md](docs/SETUP_AND_TESTING.md)**: install, API key, GPU check, and a step-by-step test checklist. To validate on your own hardware (GPU speed-up, wake-word accuracy, false activations through speakers, latency, privacy, start with Windows), use **[docs/VALIDATION.md](docs/VALIDATION.md)**.
 
 - **Phase 1:** streaming chat, saved sessions, interruption, activity log, and the HUD.
 - **Phase 2:** local voice. Silero VAD and faster-whisper handle speech recognition, and Piper speaks the replies. Listening is continuous, so there is no push-to-talk. You can interrupt JARVIS by talking over it. The HUD shows live transcription and is driven by real audio, and voice settings persist.
@@ -36,8 +36,10 @@ scripts/run.sh          # then open http://127.0.0.1:8765
 powershell -ExecutionPolicy Bypass -File scripts\setup.ps1     # add -NoGpu to skip GPU support
 # edit .env and set ANTHROPIC_API_KEY=...
 .venv\Scripts\python scripts\doctor.py --live                  # verify everything, incl. one tiny Claude request
-powershell -ExecutionPolicy Bypass -File scripts\run.ps1
-# then open http://127.0.0.1:8765
+powershell -ExecutionPolicy Bypass -File scripts\run.ps1 -Open   # opens the JARVIS window when ready
+# (without -Open: open http://127.0.0.1:8765 yourself)
+# optional, off by default: start with Windows
+powershell -ExecutionPolicy Bypass -File scripts\autostart.ps1 -Enable
 ```
 
 **Manual setup**
@@ -89,6 +91,7 @@ With a GPU, `small.en` is affordable and more accurate.
 | **Talk (mic button mode)** | Voice settings → Activation → *Mic button*: while the mic is on, everything you say is a request (Phase 2 behaviour). |
 | **Interrupt** | Start talking while JARVIS is speaking, or say "Hey JARVIS": it stops at once and handles your new request. **Stop** or `Esc` also works, and so does sending a new typed message. With speakers you can limit interruption to the wake word (*Interrupt JARVIS by talking* off). |
 | Voice settings | **Voice → Settings**: activation (wake word or mic button), wake phrase, sensitivity, follow-up window, chime, auto-listen on open, microphone, voice (with preview), speed, volume, end-of-speech pause, speaking options, and audio retention |
+| Voice diagnostics | **Voice → Test**: live wake-word score against its threshold, confirmed wakes and ignored near-misses (per hour), the highest score that didn't wake, a speaker self-trigger test, and the timing of the last spoken request (recognition, Claude's first words, first audio) |
 | New session | **+ New** or `Ctrl+Shift+N` |
 | Delete a session | Hover it and click **×**, then confirm |
 
@@ -190,7 +193,8 @@ e2e/                               browser voice E2E (server with scripted LLM +
 models/                            downloaded speech models (git-ignored)
 docs/ARCHITECTURE.md
 docs/SETUP_AND_TESTING.md          install + GPU + test checklist for a real machine
-scripts/                           setup / run / dev / download_models / doctor
+docs/VALIDATION.md                 hardware validation with pass marks + results template
+scripts/                           setup / run (-Open) / autostart (Windows) / dev / download_models / doctor
 ```
 
 ## Licences

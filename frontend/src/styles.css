@@ -431,3 +431,8 @@ button { font: inherit; color: inherit; }
 .explain-dialog h3 { margin: 0 0 6px; font-size: 14px; }
 .memory-panel input, .memory-panel select, .memory-panel textarea, .forget-card input {
   background: rgba(0, 10, 22, 0.7); color: var(--text); border: 1px solid var(--panel-edge); border-radius: var(--radius); padding: 5px 8px; font: inherit; }
+
+.mem-backfill { border-bottom: 1px solid rgba(255, 255, 255, 0.08); padding: 8px 0 12px; margin-bottom: 8px; }
+.mem-backfill .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.mem-backfill input[type="number"] { width: 4.5em; }
+.mem-backfill__est ul { margin: 4px 0 8px 1.2em; font-size: 0.9em; opacity: 0.85; }

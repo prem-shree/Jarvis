@@ -10,6 +10,8 @@ Also renders the spoken test audio (with Piper) used as the fake microphone.
 from __future__ import annotations
 
 import argparse
+import html
+import json
 import re
 import sys
 import wave
@@ -23,6 +25,7 @@ sys.path.insert(0, str(ROOT / "backend"))
 from jarvis.config import Settings  # noqa: E402
 from jarvis.main import create_app  # noqa: E402
 from tests.fakes import FakeClient  # noqa: E402
+from types import SimpleNamespace as NS  # noqa: E402
 
 LONG_REPLY = " ".join(
     f"Point {i}: the archives describe this in considerable detail, and I could go on for some time."
@@ -48,6 +51,18 @@ class ScriptedLLM(FakeClient):
         self.scripts.append(dict(chunks=(), stop_reason="tool_use", delay=0.0, error=None, final_text="",
                                  tool_calls=[(name, inp)]))
         return super()._stream(**params)
+
+    async def _create(self, **params):
+        """Session summaries (non-streaming, structured): a digest naming the
+        first user message, so a test can see which session it came from."""
+        self.created.append(params)
+        content = params["messages"][0]["content"]
+        m = re.search(r'<message role="user">(.*?)</message>', content)
+        first = html.unescape(m.group(1)) if m else "the session"
+        digest = {"title": f"About: {first[:40]}", "summary": f"The user said: {first[:100]}",
+                  "decisions": [], "open_threads": [], "proposed_memories": []}
+        return NS(content=[NS(type="text", text=json.dumps(digest))], stop_reason="end_turn",
+                  model=params["model"], usage=NS(input_tokens=900, output_tokens=120))
 
     def _stream(self, **params):
         users = [m for m in params["messages"] if m["role"] == "user"]

@@ -154,6 +154,16 @@ export interface SessionSummary {
   updated_at: string;
 }
 
+export interface BackfillEstimate {
+  started: boolean;
+  sessions: number;
+  model: string;
+  input_tokens: number;
+  output_tokens: number;
+  cost_usd: number | null;
+  titles: string[];
+}
+
 export interface ForgetPreviewItem {
   id: number;
   kind: string;

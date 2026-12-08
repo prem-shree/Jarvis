@@ -31,8 +31,9 @@ def make_title(text: str, limit: int = 60) -> str:
 
 class Assistant:
     def __init__(self, settings: Settings, db: AsyncDatabase, llm: LLMService, activity: ActivityLogger,
-                 memory=None):
+                 memory=None, summariser=None):
         self.settings = settings
+        self.summariser = summariser     # Summariser (Phase 4 milestone 5); None = no summaries
         self.db = db
         self.llm = llm
         self.activity = activity
@@ -50,6 +51,7 @@ class Assistant:
             return
 
         conv = await self.db.get_conversation(conversation_id) if conversation_id else None
+        new_session = conv is None
         if conv is None:
             conv = await self.db.create_conversation(make_title(text))
             await self.activity.record("conversation", "started", conv["title"])
@@ -69,7 +71,14 @@ class Assistant:
             gate = Gatekeeper(self.memory, text, conv["id"], user_msg["id"], session_id)
             llm_kwargs = {"tools": TOOLS, "run_tool": self._tool_runner(gate)}
             previous = next((m["content"] for m in reversed(history[:-1]) if m["role"] == "assistant"), None)
-            ctx = await MemoryContext(self.memory).build(text, previous, conv["id"])
+            # A rolling summary (section 6.1) replaces the plain window when it
+            # covers the start of the conversation and fits the budget.
+            rolled = (await self.summariser.history(conv["id"], self.settings.history_messages)
+                      if self.summariser is not None else None)
+            ctx = await MemoryContext(self.memory).build(text, previous, conv["id"],
+                                                         rolling=rolled[0] if rolled else "")
+            if rolled and ctx.rolling:
+                history = rolled[1]
             if ctx.block:
                 llm_kwargs["extra_context"] = ctx.block
                 used += ctx.memory_ids
@@ -115,6 +124,8 @@ class Assistant:
                         f"{meta.get('output_tokens') or '?'} tokens in {elapsed:.1f}s",
                     )
                     yield {"type": "done", "message": reply}
+                    if gate is not None and self.summariser is not None:
+                        await self.summariser.after_turn(conv["id"], new_session)
                     if gate is None and self.memory is not None and intent_mod.detect(text).remember:
                         # Shown in the chat only (never spoken); the request itself was unchanged.
                         yield {"type": "memory_notice", "message": MEMORY_OFF_NOTICE}

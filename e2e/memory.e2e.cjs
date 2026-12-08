@@ -336,6 +336,28 @@ function assert(cond, msg) {
     await browser.close();
   });
 
+  await scenario("summaries: earlier sessions only on request, after an estimate", async () => {
+    await api("api/memory/settings", "PUT", { voice_confirm_deletions: false });
+    const { browser, page } = await launch();
+    await typeChat(page, "Tell me a joke about otters");
+    await lastReplyDone(page, 1);
+    const otters = async () => (await api("api/memory/summaries")).some((s) => s.digest?.title?.includes("otters"));
+    await page.keyboard.press("Control+Shift+Y");
+    await page.click('.memory-panel [role="tab"] >> text=Summaries');
+    await page.waitForSelector(".mem-backfill");
+    await page.fill('input[aria-label="Sessions to summarise"]', "1");
+    await page.click(".mem-backfill button >> text=Estimate");
+    await page.waitForSelector(".mem-backfill__est >> text=claude-haiku-5-5");
+    const est = await page.textContent(".mem-backfill__est");
+    assert(/1 session/.test(est) && /\$/.test(est), `estimate: ${est}`);
+    assert(!(await otters()), "an estimate sends nothing");
+    await page.click(".mem-backfill__est button >> text=Summarise 1 session");
+    await page.waitForSelector(".mem-list >> text=About: Tell me a joke about otters", { timeout: 10000 });
+    assert((await activity()).some((a) => a.startsWith("summary updated|session digest (claude-haiku-5-5")), "logged with model and tokens");
+    await page.screenshot({ path: path.join(SHOTS, "memory-summaries.png") });
+    await browser.close();
+  });
+
   await api("api/memory/settings", "PUT", { voice_confirm_deletions: false });
   await stopServer();
   const failed = results.filter((r) => r[1] !== "PASS");

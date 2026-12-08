@@ -36,6 +36,9 @@ class Settings(BaseSettings):
     max_tokens: int = 64000
     history_messages: int = Field(default=40, ge=2, le=500)
     refusal_fallback: bool = True
+    # Phase 4 session summaries (only while memory is on): a cheaper model.
+    summary_model: str = "claude-haiku-5-5"
+    summary_effort: Effort = "low"
 
     # --- Persona -------------------------------------------------------------
     assistant_name: str = "JARVIS"

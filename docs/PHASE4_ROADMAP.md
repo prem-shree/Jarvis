@@ -70,7 +70,7 @@ Progress (each milestone is a separate commit with its own tests):
 | 2b. Optional voice confirmation | **Done** (automated tests; not yet validated on your hardware) |
 | 3. Retrieval and "Used N memories" | **Done** |
 | 4. UI | **Done** (automated tests and browser E2E; not yet checked on your hardware) |
-| 5. Session summaries | Not started |
+| 5. Session summaries | **Done** (automated tests; the live accuracy run needs your API key) |
 | 6. Docs and validation | Not started |
 
 
@@ -116,6 +116,17 @@ Notes on milestone 4:
 - **Browser test limits:** the "card not on screen" test hides the page by simulating the browser's `visibilityState`; minimising a real window is part of the hardware checks.
 
 Safeguard strengthened during milestone 4 (no rule relaxed): repeated runs of the real-model fixtures showed that "you say *No* while another person says *Yes*" was sometimes **accepted** (about 1 run in 6; Piper's synthesis varies from run to run). Whisper heard only "Yes.", and the median pitch of the two overlapping voices (129–157 Hz) fell within 1.6× of the request's 98 Hz. The pitch check now also requires at least 80% of the answer's voiced frames to be within 1.6× of the request's pitch (`pitch_inconsistent` otherwise). Measured on the fixtures: your own answers score 0.93–1.0; another voice, alone or overlapping yours, scored 0.5 or lower. This narrows the residual risk; it does not remove it, and it is still not speaker identification. After the change, 16 of 16 instrumented runs of that fixture were rejected, but 1 of 10 full real-model runs still accepted it, so the test can still fail. It is kept strict, not relaxed. Offline, with a second *male* voice close in pitch to yours, "No" plus their "Yes" passed the pitch checks in 8 of 12 syntheses. Pitch cannot separate similar voices. Requiring every frame to agree was measured and rejected: it refused too many of your own answers ("Yes, please." passed in only 3 of 12) without fixing the similar-voice case.
+
+Notes on milestone 5:
+
+- **Where the rolling summary goes:** in the trailing per-turn message as `<conversation_summary>` (section 3.1, item 5), escaped like every other memory item. It is last in the budget order. If it doesn't fit, or a fold is due but hasn't finished, the request uses the plain last-40 window, as before.
+- **Which sessions get a digest:** only sessions that had a reply while memory was on. They wait in a small queue (stored in the settings table, so ones missed while JARVIS was closed are made at the next start). A session is digested after `digest_idle_minutes` of no activity (checked every 30 seconds), or at once when you start a new session. A digest is made again only if the session has new messages.
+- **Failures:** a digest that fails (network, invalid output twice) is retried on later checks, at most 3 times. A refusal is logged and dropped, never retried and never sent to another model.
+- **No summaries are written while a deletion is awaiting confirmation.** A new summary that mentions the subject would change the list you are reviewing, and the safeguard would rightly refuse your answer. A summary request that finishes while a card is open is discarded and tried again later. The browser tests found this race.
+- **Rewriting after a forget:** each affected summary is rewritten by the summary model. It is kept only if no word of the subject (3+ letters) remains, and deleted otherwise, including on any error. With memory off, nothing is sent: affected summaries are deleted. Undo restores the original text.
+- **Model output limits:** schema-validated JSON (`output_config.format`), with lengths checked by Pydantic (the API's JSON schema doesn't take length limits). `max_tokens` is 8000, leaving room for the model's low-effort thinking.
+- **Backfill estimate:** token counts from the stored text (about 4 characters per token, plus the prompt). A dollar figure is shown for the current Haiku, Sonnet and Opus; for other models, tokens only. Nothing is sent until you press *Summarise N sessions*.
+- **Accuracy set:** 20 synthetic conversations (`backend/jarvis/memory/summary_eval.py`), run with `python scripts/doctor.py --live-summaries`. The checker and the runner are tested here with a scripted model. **The live run against Haiku 5.5 has not been done**: this environment has no API key.
 
 Measured with the real models (synthetic Piper voices, not your voice or room; `tests/test_voice_confirm_real.py`): "Yes, delete them" from the requesting voice was accepted. Every second-person, TV and echo fixture was rejected: by pitch mismatch, loudness mismatch, low recognition confidence, or because the first utterance was a different request. In "you say no while another person says yes", Whisper heard only "Yes."; only the coarse pitch check stopped it. A second person with a similar voice could get through in that case. This is the residual risk section 4.5d describes, and why the setting is off by default. With the approved confidence thresholds, some clean answers are also rejected (for one synthetic voice a plain "Yes." scored below −0.4): the result is "please use the button", never a deletion.
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from types import SimpleNamespace as NS
 
 
@@ -50,7 +51,32 @@ class FakeClient:
         self.scripts: list[dict] = []
         self.streams: list[FakeStream] = []
         self.beta = NS(messages=NS(stream=self._stream))
-        self.messages = NS(stream=self._stream)
+        self.messages = NS(stream=self._stream, create=self._create)
+        # Non-streaming requests (session summaries): scripted separately.
+        self.created: list[dict] = []
+        self.create_scripts: list[dict] = []
+
+    def script_json(self, output, stop_reason: str = "end_turn", error: Exception | None = None,
+                    gate: asyncio.Event | None = None):
+        """The next messages.create() returns `output` (a dict is JSON-encoded) as its text."""
+        self.create_scripts.append(dict(output=output, stop_reason=stop_reason, error=error, gate=gate))
+        return self
+
+    async def _create(self, **params):
+        self.created.append(params)
+        if not self.create_scripts:
+            raise RuntimeError("no scripted messages.create reply")
+        s = self.create_scripts.pop(0)
+        if s["gate"] is not None:
+            await s["gate"].wait()
+        if s["error"]:
+            raise s["error"]
+        text = s["output"] if isinstance(s["output"], str) else json.dumps(s["output"])
+        content = [NS(type="thinking", thinking="")]
+        if s["stop_reason"] != "refusal":
+            content.append(NS(type="text", text=text))
+        return NS(content=content, stop_reason=s["stop_reason"], model=params["model"],
+                  usage=NS(input_tokens=1200, output_tokens=300))
 
     def script(self, *chunks: str, stop_reason: str = "end_turn", delay: float = 0.0,
                error: Exception | None = None, final_text: str | None = None,

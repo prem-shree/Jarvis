@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { MemoryApi } from "../hooks/useMemory";
 import { memoryApi } from "../lib/api";
-import type { MemoryItem, MemoryKind, MemoryRevision, SessionSummary } from "../lib/types";
+import type { BackfillEstimate, MemoryItem, MemoryKind, MemoryRevision, SessionSummary } from "../lib/types";
 import { ForgetCard } from "./ForgetCard";
 
 const KINDS: MemoryKind[] = ["profile", "preference", "person", "project", "routine", "fact"];
@@ -163,7 +163,67 @@ function AddForm({ memory }: { memory: MemoryApi }) {
   );
 }
 
+/** The optional "summarise my last N sessions" (nothing is summarised retroactively otherwise). */
+function Backfill({ memory }: { memory: MemoryApi }) {
+  const [n, setN] = useState(5);
+  const [est, setEst] = useState<BackfillEstimate | null>(null);
+  const [msg, setMsg] = useState<string | null>(null);
+  const on = !!memory.prefs?.enabled && !!memory.prefs?.session_summaries;
+  const plural = (k: number) => (k === 1 ? "" : "s");
+  const money = (c: number) => "$" + c.toFixed(c < 0.01 ? 4 : 2);
+  return (
+    <div className="mem-backfill">
+      <p className="hint">
+        Earlier sessions are not summarised automatically. You can summarise recent ones here; you'll see an
+        estimate first. Each is a request to the summary model containing that session's messages.
+      </p>
+      <div className="row">
+        <label>Last <input type="number" min={1} max={50} value={n} aria-label="Sessions to summarise"
+          onChange={(e) => { setN(Math.max(1, Math.min(50, Number(e.target.value) || 1))); setEst(null); }} /> sessions</label>
+        <button className="btn" disabled={!on} onClick={async () => {
+          setMsg(null);
+          try { setEst(await memoryApi.backfill(n, false)); } catch (err) { setMsg(err instanceof Error ? err.message : String(err)); }
+        }}>Estimate</button>
+      </div>
+      {!on && <p className="hint">Turn on memory and session summaries to use this.</p>}
+      {est && (
+        <div className="mem-backfill__est" role="status">
+          {est.sessions === 0 ? <p>No sessions without a summary.</p> : (
+            <>
+              <p>
+                {est.sessions} session{plural(est.sessions)} · about {(est.input_tokens / 1000).toFixed(1)}k tokens
+                {est.cost_usd !== null ? ` · about ${money(est.cost_usd)}` : ""} with {est.model}
+              </p>
+              <ul>{est.titles.map((t, i) => <li key={i}>{t}</li>)}</ul>
+              <div className="row">
+                <button className="btn btn--primary" onClick={async () => {
+                  try {
+                    const r = await memoryApi.backfill(n, true);
+                    setMsg(`Summarising ${r.sessions} session${plural(r.sessions)} in the background.`);
+                  } catch (err) { setMsg(err instanceof Error ? err.message : String(err)); }
+                  setEst(null);
+                }}>Summarise {est.sessions} session{plural(est.sessions)}</button>
+                <button className="btn btn--ghost" onClick={() => setEst(null)}>Cancel</button>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+      {msg && <p className="hint" role="status">{msg}</p>}
+    </div>
+  );
+}
+
 function Summaries({ memory }: { memory: MemoryApi }) {
+  return (
+    <>
+      <Backfill memory={memory} />
+      <SummaryList memory={memory} />
+    </>
+  );
+}
+
+function SummaryList({ memory }: { memory: MemoryApi }) {
   const [items, setItems] = useState<SessionSummary[] | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState("");

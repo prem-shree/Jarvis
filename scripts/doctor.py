@@ -3,6 +3,7 @@
     python scripts/doctor.py            # everything local (no network, no cost)
     python scripts/doctor.py --live     # also send one tiny real request to Claude
     python scripts/doctor.py --quick    # skip the speech round-trip and GPU benchmark
+    python scripts/doctor.py --live-summaries   # the summary-accuracy set against JARVIS_SUMMARY_MODEL
 
 Checks Python and packages, .env / API key (never printed), the UI build,
 speech + wake-word models, a real Piper -> Whisper round trip, wake-word
@@ -321,9 +322,34 @@ def check_live(s) -> None:
            f"{i.get('input_tokens')} tokens in / {i.get('output_tokens')} out")
 
 
+def check_live_summaries(s) -> None:
+    section(f"Session summaries (live accuracy set, {s.summary_model})")
+    if not s.anthropic_api_key:
+        report("fail", "Summary accuracy test skipped", "no ANTHROPIC_API_KEY")
+        return
+    from jarvis.brain.llm import LLMService, LLMUnavailable
+    from jarvis.memory.summary_eval import run_live
+
+    try:
+        report_ = asyncio.run(run_live(LLMService(s).client, s))
+    except LLMUnavailable as exc:
+        report("fail", "Summary requests failed", str(exc))
+        return
+    for r in report_["results"]:
+        if not r["ok"]:
+            report("warn", f"Summary case '{r['case']}'", "; ".join(r["problems"]))
+    cost = report_["max_cost_usd"]
+    detail = (f"{report_['tokens']} tokens" + (f", at most ${cost:.3f}" if cost is not None else "")
+              + ". Synthetic conversations only; nothing of yours was sent.")
+    status = "ok" if report_["passed"] == report_["total"] else "warn"
+    report(status, f"{report_['passed']} of {report_['total']} summaries kept every fact and added nothing", detail)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--live", action="store_true", help="send one small real request to Claude (costs a fraction of a cent)")
+    ap.add_argument("--live-summaries", action="store_true",
+                    help="run the ~20-conversation summary-accuracy set against JARVIS_SUMMARY_MODEL (a few cents)")
     ap.add_argument("--quick", action="store_true", help="skip the speech round trip and GPU benchmark")
     args = ap.parse_args()
     import logging
@@ -340,9 +366,11 @@ def main() -> int:
         check_speech(s, found)
     check_gpu(s, found, benchmark=not args.quick)
     check_privacy(s)
+    if args.live_summaries:
+        check_live_summaries(s)
     if args.live:
         check_live(s)
-    else:
+    elif not args.live_summaries:
         print("\n(Claude was not contacted. Add --live to send one small test request.)")
     fails = [w for st, w in results if st == "fail"]
     warns = [w for st, w in results if st == "warn"]

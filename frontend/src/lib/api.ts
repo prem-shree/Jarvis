@@ -1,4 +1,5 @@
 import type {
+  BackfillEstimate,
   ActivityEntry, ChatMessage, Conversation, ForgetPreview, Health, MemoryCounts, MemoryItem, MemoryKind,
   MemoryPrefs, MemoryRevision, SessionSummary, VoicePrefs, VoiceStatus,
 } from "./types";
@@ -65,6 +66,8 @@ export const memoryApi = {
   summaries: () => request<SessionSummary[]>("/api/memory/summaries"),
   editSummary: (conversationId: string, patch: { excluded?: boolean; summary?: string }) =>
     request<SessionSummary>(`/api/memory/summaries/${encodeURIComponent(conversationId)}`, json("PATCH", patch)),
+  backfill: (sessions: number, confirm: boolean) =>
+    request<BackfillEstimate>("/api/memory/summaries/backfill", json("POST", { sessions, confirm })),
   deleteSummary: (conversationId: string) =>
     request<{ deleted: string; undo_id: string }>(`/api/memory/summaries/${encodeURIComponent(conversationId)}`, json("DELETE")),
   settings: () => request<MemoryPrefs>("/api/memory/settings"),

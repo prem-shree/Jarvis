@@ -401,9 +401,12 @@ class MemoryStore:
                 if new is None:
                     c.execute("DELETE FROM conversation_summaries WHERE conversation_id = ?", (s["conversation_id"],))
                 else:
+                    # Rewritten text passes the credential filter like every other write.
+                    red = {k: (secrets.redact(new[k]) if new.get(k) else new.get(k))
+                           for k in ("rolling", "digest", "digest_text")}
                     c.execute("UPDATE conversation_summaries SET rolling = ?, digest = ?, digest_text = ?, "
                               "updated_at = ? WHERE conversation_id = ?",
-                              (new.get("rolling", ""), new.get("digest"), new.get("digest_text"), now_iso(),
+                              (red["rolling"] or "", red["digest"], red["digest_text"], now_iso(),
                                s["conversation_id"]))
         self.db.checkpoint(vacuum=vacuum)
 
@@ -478,6 +481,35 @@ class MemoryStore:
                 c.execute(f"INSERT INTO conversation_summaries ({','.join(cols)}) VALUES ({','.join('?' * len(cols))})",
                           (conversation_id, *fields.values(), ts))
         return self.get_summary(conversation_id)
+
+    def messages_after(self, conversation_id: str, after_id: int, limit: int | None = None) -> list[dict[str, Any]]:
+        """Chat messages with id > after_id, oldest first (the first `limit` of them)."""
+        with self.db.transaction() as c:
+            rows = c.execute("SELECT id, role, content, created_at FROM messages WHERE conversation_id = ? "
+                             "AND id > ? AND role IN ('user','assistant') ORDER BY id"
+                             + (" LIMIT ?" if limit else ""),
+                             (conversation_id, after_id, *((limit,) if limit else ()))).fetchall()
+        return [dict(r) for r in rows]
+
+    def count_messages_after(self, conversation_id: str, after_id: int) -> int:
+        with self.db.transaction() as c:
+            return c.execute("SELECT COUNT(*) FROM messages WHERE conversation_id = ? AND id > ? "
+                             "AND role IN ('user','assistant')", (conversation_id, after_id)).fetchone()[0]
+
+    def backfill_candidates(self, limit: int) -> list[dict[str, Any]]:
+        """Recent conversations with at least one exchange and no digest yet
+        (excluded sessions never), for the optional "summarise my last N sessions"."""
+        with self.db.transaction() as c:
+            rows = c.execute(
+                """SELECT c.id, c.title, c.updated_at,
+                          (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id) AS n,
+                          (SELECT COALESCE(SUM(LENGTH(m.content)), 0) FROM messages m
+                            WHERE m.conversation_id = c.id) AS chars
+                   FROM conversations c
+                   LEFT JOIN conversation_summaries s ON s.conversation_id = c.id
+                   WHERE (s.conversation_id IS NULL OR (s.digest IS NULL AND s.excluded = 0))
+                   ORDER BY c.updated_at DESC""").fetchall()
+        return [dict(r) for r in rows if r["n"] >= 2][:limit]
 
     def search_digests(self, text: str, limit: int = 5) -> list[dict[str, Any]]:
         match = fts_query(text)

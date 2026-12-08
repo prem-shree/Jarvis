@@ -237,6 +237,24 @@ async def delete_summary(conversation_id: str, request: Request) -> dict:
     return {"deleted": conversation_id, "undo_id": undo_id}
 
 
+class BackfillBody(BaseModel):
+    sessions: int = Field(5, ge=1, le=50)
+    confirm: bool = False          # false = estimate only; nothing is sent
+
+
+@router.post("/summaries/backfill")
+async def backfill(body: BackfillBody, request: Request) -> dict:
+    """The optional "summarise my last N sessions" (section 6.2). Without
+    confirm it only returns the estimate; nothing leaves the machine."""
+    m = svc(request)
+    summariser = request.app.state.summariser
+    if body.confirm and not summariser.active:
+        raise HTTPException(409, "Turn on memory and session summaries first.")
+    if not body.confirm:
+        return {"started": False, **await summariser.backfill_estimate(body.sessions)}
+    return {"started": True, **await summariser.backfill(body.sessions)}
+
+
 # -------------------------------------------------------------------- settings
 @router.get("/settings")
 async def get_prefs(request: Request) -> MemoryPrefs:

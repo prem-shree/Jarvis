@@ -81,6 +81,7 @@ class Context:
     block: str = ""                                   # "" = nothing sent
     memory_ids: list[int] = field(default_factory=list)
     digest_ids: list[str] = field(default_factory=list)   # conversation ids
+    rolling: bool = False                             # this conversation's rolling summary is included
 
 
 class MemoryContext:
@@ -88,7 +89,10 @@ class MemoryContext:
         self.memory = memory               # MemoryService
 
     async def build(self, user_text: str, previous_reply: str | None = None,
-                    conversation_id: str | None = None) -> Context:
+                    conversation_id: str | None = None, rolling: str = "") -> Context:
+        """`rolling`: this conversation's rolling summary (section 6.1), condensing
+        its earlier messages. It is last in the budget order; if it doesn't fit,
+        the caller falls back to the plain message window."""
         if not self.memory.enabled:
             return Context()
         store = self.memory.store
@@ -148,6 +152,9 @@ class MemoryContext:
         items += [("memory", render_record(m), m["id"]) for m in pinned]
         items += [("memory", render_record(m), m["id"]) for m in chosen]
         items += [("digest", self._render_digest(d), d["conversation_id"]) for d in digests]
+        if rolling:
+            items.append(("rolling", "<conversation_summary>The earlier part of this conversation, condensed: "
+                          f"{html.escape(rolling)}</conversation_summary>", None))
         while items and sum(len(t) for _, t, _ in items) + len(INTRO) > budget:
             items.pop()
         if not items:
@@ -155,7 +162,8 @@ class MemoryContext:
         body = "\n".join(t for _, t, _ in items)
         ctx = Context(block=f"<memory_context>\n{INTRO}\n{body}\n</memory_context>",
                       memory_ids=[i for k, _, i in items if k == "memory"],
-                      digest_ids=[i for k, _, i in items if k == "digest"])
+                      digest_ids=[i for k, _, i in items if k == "digest"],
+                      rolling=any(k == "rolling" for k, _, _ in items))
         if ctx.memory_ids:
             await store.mark_used(ctx.memory_ids)
         return ctx

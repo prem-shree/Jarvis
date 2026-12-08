@@ -4,7 +4,8 @@
  * A real Chromium plays Piper-rendered speech into getUserMedia (fake capture
  * device), so the full chain runs for real: AudioWorklet capture -> WebSocket
  * -> Silero VAD -> faster-whisper -> chat -> Piper -> Web Audio playback.
- * Only the LLM is scripted (e2e/server.py).
+ * Only the LLM is scripted (e2e/server.py). Phase 2 scenarios use the
+ * mic-button activation; Phase 3 scenarios cover the "Hey JARVIS" wake word.
  *
  *   node e2e/voice.e2e.cjs            (needs: models downloaded, UI built, playwright)
  */
@@ -49,8 +50,9 @@ async function waitFor(fn, timeout, what) {
   throw new Error(`timed out waiting for ${what}`);
 }
 
-async function launch({ wav, grantMic = true }) {
-  const args = ["--use-fake-device-for-media-stream", "--autoplay-policy=no-user-gesture-required"];
+async function launch({ wav, grantMic = true, autoplay = true }) {
+  const args = ["--use-fake-device-for-media-stream"];
+  if (autoplay) args.push("--autoplay-policy=no-user-gesture-required");
   if (grantMic) args.push("--use-fake-ui-for-media-stream");
   if (wav) args.push(`--use-file-for-fake-audio-capture=${path.join(CACHE, wav)}`);
   const browser = await chromium.launch({ args });
@@ -63,6 +65,17 @@ async function launch({ wav, grantMic = true }) {
   await page.goto(URL);
   await page.waitForSelector(".link--online", { timeout: 15000 });
   return { browser, page, errors };
+}
+
+async function setPrefs(prefs) {
+  const r = await fetch(URL + "api/voice/settings", {
+    method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(prefs),
+  });
+  if (!r.ok) throw new Error(`settings PUT failed: ${r.status}`);
+}
+
+async function userMessages(page) {
+  return page.$$eval(".msg--user:not(.msg--partial) .msg__body", (els) => els.map((e) => e.textContent.trim()));
 }
 
 async function activity() {
@@ -83,7 +96,8 @@ async function scenario(name, fn) {
 }
 
 (async () => {
-  if (!fs.existsSync(path.join(CACHE, "question.wav"))) {
+  const clips = ["question.wav", "barge_in.wav", "wake.wav", "nearmiss.wav", "late_question.wav"];
+  if (!clips.every((c) => fs.existsSync(path.join(CACHE, c)))) {
     await new Promise((res, rej) =>
       spawn(PY, [path.join(__dirname, "server.py"), "--db", DB, "--make-audio", CACHE], { cwd: path.join(ROOT, "backend"), stdio: "inherit" })
         .on("exit", (c) => (c === 0 ? res() : rej(new Error("audio render failed")))),
@@ -91,6 +105,7 @@ async function scenario(name, fn) {
   }
   fs.mkdirSync(SHOTS, { recursive: true });
   await startServer();
+  await setPrefs({ activation: "manual" });   // Phase 2 scenarios: mic button
 
   await scenario("microphone is off on load and never auto-enabled", async () => {
     const { browser, page } = await launch({ wav: "question.wav" });
@@ -190,7 +205,8 @@ async function scenario(name, fn) {
       voice: document.querySelector("#vs-voice").value,
       speed: document.querySelector("#vs-speed").value,
       volume: document.querySelector("#vs-volume").value,
-      typed: document.querySelectorAll(".checks input")[1].checked,
+      typed: [...document.querySelectorAll(".checks label")]
+        .find((l) => /typed messages/.test(l.textContent)).querySelector("input").checked,
     }));
     if (v.voice !== "en_US-ryan-high" || v.speed !== "1.35" || v.volume !== "0.55" || !v.typed)
       throw new Error("not persisted: " + JSON.stringify(v));
@@ -220,6 +236,114 @@ async function scenario(name, fn) {
     await browser.close();
   });
 
+  // ---- Phase 3: wake word ------------------------------------------------
+
+  await scenario("wake word: ignores talk without it, answers after 'Hey JARVIS'", async () => {
+    await setPrefs({ activation: "wake_word", followup_s: 0 });
+    const { browser, page, errors } = await launch({ wav: "wake.wav" });
+    let sawArmed = false;
+    page.waitForSelector(".core--armed", { timeout: 8000 }).then(async () => {
+      sawArmed = true;
+      await page.screenshot({ path: path.join(SHOTS, "armed.png") }).catch(() => {});
+    }).catch(() => {});
+    await page.click("button.mic");
+    await page.waitForSelector(".mic-chip--live", { timeout: 5000 });
+    await page.waitForSelector(".mic-status--armed", { timeout: 15000 });
+    const label = await page.textContent(".core__label");
+    if (!/hey jarvis/i.test(label)) throw new Error(`core label: ${label}`);
+    // "Tell me the history of the archives." (no wake word) plays at 4 s: nothing may happen.
+    await page.waitForTimeout(6500);
+    if ((await userMessages(page)).length) throw new Error("speech without the wake word became a request");
+    // "Hey Jarvis, what is the capital of France?" at ~10 s.
+    const msg = await page.waitForSelector(".msg--user:not(.msg--partial) .msg__body", { timeout: 20000 });
+    const said = (await msg.textContent()).trim();
+    if (!/^what is the capital of france/i.test(said)) throw new Error(`request was: ${said}`);
+    await page.waitForSelector(".msg--assistant:not(.msg--live) >> text=Paris", { timeout: 15000 });
+    await page.waitForSelector(".mic-status--speaking", { timeout: 10000 });
+    await page.waitForSelector(".mic-status--speaking", { state: "detached", timeout: 15000 });
+    await page.waitForSelector(".mic-status--armed", { timeout: 10000 });   // back to waiting
+    const users = await userMessages(page);
+    if (users.length !== 1) throw new Error(`requests: ${JSON.stringify(users)}`);
+    if (!sawArmed) throw new Error("the HUD never showed the armed state");
+    const acts = await activity();
+    if (!acts.some((a) => /^wake word\|'Hey JARVIS' heard/.test(a))) throw new Error("wake not logged");
+    if (!acts.some((a) => /^microphone on\|waiting for 'Hey JARVIS'/.test(a))) throw new Error("mic-on detail missing");
+    if (errors.length) throw new Error("page errors: " + errors.join("; "));
+    await page.click("button.mic");
+    await browser.close();
+  });
+
+  await scenario("wake word: a near-miss ('Hey Travis') never reaches the assistant", async () => {
+    await setPrefs({ activation: "wake_word" });
+    const { browser, page, errors } = await launch({ wav: "nearmiss.wav" });
+    await page.click("button.mic");
+    await page.waitForSelector(".mic-status--armed", { timeout: 15000 });
+    await page.waitForTimeout(13000);
+    const users = await userMessages(page);
+    if (users.length) throw new Error(`near-miss became a request: ${JSON.stringify(users)}`);
+    if (errors.length) throw new Error("page errors: " + errors.join("; "));
+    await page.click("button.mic");
+    await browser.close();
+  });
+
+  await scenario("wake word: 'Talk now' takes a request without the phrase", async () => {
+    await setPrefs({ activation: "wake_word" });
+    const { browser, page } = await launch({ wav: "late_question.wav" });
+    await page.click("button.mic");
+    await page.waitForSelector(".mic-status--armed", { timeout: 15000 });
+    await page.waitForTimeout(3000);
+    await page.click("text=Talk now");                       // question plays at 9 s
+    await page.waitForSelector(".msg--user:not(.msg--partial) >> text=/capital of france/i", { timeout: 20000 });
+    const acts = await activity();
+    if (!acts.includes("wake word|listening on request")) throw new Error("manual wake not logged");
+    await page.click("button.mic");
+    await browser.close();
+  });
+
+  await scenario("disabling the wake word returns to the mic button at once", async () => {
+    await setPrefs({ activation: "wake_word" });
+    const { browser, page } = await launch({ wav: "late_question.wav" });
+    await page.click("button.mic");
+    await page.waitForSelector(".mic-status--armed", { timeout: 15000 });
+    await page.click("button[aria-label=\"Voice settings\"]");
+    await page.waitForSelector("#vs-sens");
+    await page.waitForTimeout(500);                 // let the dialog finish fading in
+    await page.screenshot({ path: path.join(SHOTS, "wake-settings.png") });
+    await page.check("text=Mic button: everything said");
+    await page.keyboard.press("Escape");
+    // The session restarts in manual mode while the mic stays open.
+    await page.waitForSelector(".core--listening", { timeout: 10000 });
+    if (await page.$(".mic-status--armed")) throw new Error("still waiting for the wake word");
+    await page.waitForSelector(".msg--user:not(.msg--partial) >> text=/capital of france/i", { timeout: 20000 });
+    const acts = await activity();
+    if (!acts.some((a) => /voice settings updated\|.*wake word off/.test(a))) throw new Error("change not logged");
+    await page.click("button.mic");
+    await browser.close();
+  });
+
+  await scenario("opt-in: listen for the wake word when JARVIS opens (needs a click to start audio)", async () => {
+    await setPrefs({ activation: "wake_word", wake_autostart: true });
+    const before = (await activity()).filter((a) => a.startsWith("microphone on")).length;
+    // A normal browser autoplay policy: audio may not run until the user interacts.
+    const { browser, page } = await launch({ wav: "question.wav", autoplay: false });
+    await page.waitForSelector(".mic-chip--live", { timeout: 10000 });   // the mic is visibly open
+    const gate = await page.$(".voice-notice >> text=/click anywhere/i");
+    if (gate) {
+      await page.mouse.click(5, 5);
+      await page.waitForSelector(".voice-notice >> text=/click anywhere/i", { state: "detached", timeout: 5000 });
+    }
+    await page.waitForSelector(".mic-status--armed", { timeout: 15000 });
+    const after = (await activity()).filter((a) => a.startsWith("microphone on")).length;
+    if (after !== before + 1) throw new Error("automatic mic start was not logged");
+    await setPrefs({ wake_autostart: false });
+    await page.reload();
+    await page.waitForSelector(".link--online");
+    await page.waitForTimeout(1500);
+    if (!/mic off/i.test(await page.textContent(".mic-chip"))) throw new Error("mic opened without the opt-in");
+    await browser.close();
+  });
+
+  await setPrefs({ activation: "wake_word", followup_s: 6, wake_autostart: false });
   await stopServer();
   const failed = results.filter((r) => r[1] === "FAIL");
   console.log(`\n${results.length - failed.length}/${results.length} voice E2E scenarios passed`);

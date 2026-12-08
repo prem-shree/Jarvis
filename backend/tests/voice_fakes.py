@@ -22,9 +22,15 @@ def frames(data: bytes, size: int = 1024):
 
 
 class FakeVAD:
-    """Probability = loudness: amplitude above 0.05 counts as speech."""
+    """Probability = loudness: amplitude above 0.05 counts as speech.
+
+    A constant level (``wake_pcm``) is a signal for the fake wake-word
+    detector only, never speech.
+    """
 
     def prob(self, frame):
+        if float(np.ptp(frame)) < 1e-6:
+            return 0.02
         return 0.95 if float(np.abs(frame).max()) > 0.05 else 0.02
 
     def reset(self):
@@ -76,3 +82,74 @@ class FakeTTS:
     def synthesize(self, text, voice_id, speed=1.0):
         self.spoken.append((text, voice_id, speed))
         yield b"\x01\x00" * 2205  # 0.1 s of audio
+
+
+def seed_prefs(settings, **prefs) -> None:
+    """Store voice preferences before the app starts (merged with any saved)."""
+    from jarvis.storage.db import Database
+    from jarvis.voice.prefs import SETTINGS_KEY
+
+    db = Database(settings.db_path)
+    db.set_setting(SETTINGS_KEY, {**(db.get_setting(SETTINGS_KEY, {}) or {}), **prefs})
+
+
+def wake_pcm(seconds: float = 0.4, score: float = 1.0) -> bytes:
+    """Audio the FakeWakeEngine scores at `score` (a constant level)."""
+    n = int(16000 * seconds)
+    return np.full(n, int(score * 30000), dtype="<i2").tobytes()
+
+
+class FakeWakeDetector:
+    def __init__(self, engine, model_id):
+        self.engine = engine
+        self.model_id = model_id
+        self._pending = np.zeros(0, dtype=np.int16)
+        self.resets = 0
+
+    def reset(self):
+        self.resets += 1
+
+    def process(self, pcm16):
+        self.engine.samples_seen += len(pcm16)
+        buf = np.concatenate([self._pending, pcm16])
+        n = (len(buf) // 1280) * 1280
+        scores = []
+        for i in range(0, n, 1280):
+            chunk = buf[i:i + 1280]
+            constant = int(chunk.min()) == int(chunk.max()) and chunk[0] > 0
+            scores.append(float(chunk[0]) / 30000 if constant else 0.0)
+        self._pending = buf[n:]
+        return scores
+
+
+class FakeWakeEngine:
+    def __init__(self, models=("hey_jarvis_v0.1", "alexa_v0.1"), installed=True):
+        self.models = list(models)
+        self.installed = installed
+        self.detectors = []
+        self.samples_seen = 0
+
+    def list_models(self):
+        from jarvis.voice.wakeword import BUILTIN_LABELS, model_label
+
+        return [{"id": m, "label": model_label(m), "builtin": m in BUILTIN_LABELS} for m in self.models] \
+            if self.installed else []
+
+    @property
+    def available(self):
+        return self.installed and bool(self.models)
+
+    features_installed = available
+
+    def has_model(self, model_id):
+        return self.installed and model_id in self.models
+
+    def detector(self, model_id):
+        from jarvis.voice.wakeword import WakeWordUnavailable
+
+        if not self.has_model(model_id):
+            raise WakeWordUnavailable(f"Wake-word model '{model_id}' is not installed. "
+                                      "Run: python scripts/download_models.py")
+        det = FakeWakeDetector(self, model_id)
+        self.detectors.append(det)
+        return det

@@ -327,3 +327,17 @@ button { font: inherit; color: inherit; }
 .icon-btn--visible { opacity: 1; }
 
 @keyframes pulse { to { transform: scale(1.35); } }
+
+/* ---- Phase 3: wake word ---------------------------------------------- */
+.mic-status--armed { color: var(--warn); }
+.mic-status--armed .mic-status__dot { background: var(--warn); box-shadow: 0 0 10px var(--warn); animation: pulse 1.6s ease-in-out infinite alternate; }
+.wake-row { display: flex; align-items: center; gap: 10px; margin: 6px 0 2px; }
+.wake-row .hint { font-size: 11px; color: var(--text-dim, #8fb3c0); line-height: 1.3; }
+.wake-settings { border: 1px solid var(--panel-edge); border-radius: var(--radius); padding: 10px 12px 12px; margin: 0 0 6px; display: grid; gap: 6px; }
+.wake-settings legend { font: 11px var(--mono); letter-spacing: 0.12em; text-transform: uppercase; color: var(--cyan-soft); padding: 0 6px; }
+.wake-settings .radios { display: grid; gap: 6px; font-size: 13px; }
+.wake-settings .radios label { display: flex; gap: 8px; align-items: center; cursor: pointer; }
+.wake-settings .radios input { accent-color: var(--cyan); }
+.settings-grid--inner { margin-top: 4px; }
+.core--armed .core__label { color: var(--warn); }
+.wake-row .btn { white-space: nowrap; flex: none; }

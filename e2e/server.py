@@ -75,6 +75,18 @@ def make_audio(out: Path) -> None:
     write_wav(out / "barge_in.wav", np.concatenate([
         sil(4.0), render(tts, voice, "Tell me the history of the archives."), sil(9.0),
         render(tts, voice, "Stop. Tell me a joke instead."), sil(60)]))
+    # Phase 3 (wake word):
+    # 3) talk without the wake word (must be ignored), then "Hey Jarvis" + question
+    write_wav(out / "wake.wav", np.concatenate([
+        sil(4.0), render(tts, voice, "Tell me the history of the archives."), sil(3.0),
+        render(tts, voice, "Hey Jarvis, what is the capital of France?"), sil(60)]))
+    # 4) a near-miss name, which must never become a request
+    write_wav(out / "nearmiss.wav", np.concatenate([
+        sil(3.0), render(tts, voice, "Hey Travis, what is the capital of France?"), sil(2.0),
+        render(tts, voice, "Hey Travis, tell me the history of the archives."), sil(60)]))
+    # 5) a question without the wake word, late enough to change settings first
+    write_wav(out / "late_question.wav", np.concatenate([
+        sil(9.0), render(tts, voice, "What is the capital of France?"), sil(60)]))
 
 
 def main() -> None:

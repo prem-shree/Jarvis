@@ -42,6 +42,11 @@ async def put_settings(patch: VoicePrefsPatch, request: Request) -> VoicePrefs:
         detail = ", ".join(changed)
         if "retain_audio" in changed:
             detail += f" (audio retention {'ENABLED' if prefs.retain_audio else 'disabled'})"
+        if "activation" in changed:
+            detail += (" (wake word on)" if prefs.activation == "wake_word"
+                       else " (wake word off: mic button only)")
+        if "wake_autostart" in changed:
+            detail += f" (listen for wake word on start {'ENABLED' if prefs.wake_autostart else 'disabled'})"
         await state.activity.record("settings", "voice settings updated", detail)
         state.bus.publish({"type": "voice_settings", "settings": prefs.model_dump()})
     return prefs

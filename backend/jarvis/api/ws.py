@@ -11,6 +11,7 @@ Client -> server (JSON):
     {"type": "playback", "active": bool}            # UI is/isn't playing speech
     {"type": "tts_preview", "text": "..."}          # speak a sample
     {"type": "tts_stop"}                            # stop speaking only
+    {"type": "wake_now"}                            # wake-word mode: listen now (no phrase)
 Client -> server (binary): 16 kHz mono int16 little-endian microphone PCM.
 
 Server -> client (JSON):
@@ -19,7 +20,8 @@ Server -> client (JSON):
     voice_state{listening, loading}, voice_error{component, message},
     vad{event: speech_start|speech_end}, transcript{utterance, text, final},
     tts_start{speech_id, sample_rate}, tts_end{speech_id}, tts_stop{speech_id},
-    voice_settings{settings}
+    voice_settings{settings}, wake{model, score, source}, wake_rejected
+    (voice_state also carries mode: manual|wake and phase: off|listening|armed|awake)
 Server -> client (binary): uint32 LE speech_id + int16 LE PCM at tts_start's rate.
 """
 
@@ -36,6 +38,7 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from jarvis.voice.session import Listener, Speaker
 from jarvis.voice.text import speakable
+from jarvis.voice.wakeword import model_label
 
 log = logging.getLogger("jarvis.ws")
 router = APIRouter()
@@ -59,7 +62,8 @@ class Session:
         self._turn: asyncio.Task | None = None
         self.client_playing = False
         voice = self.app_state.voice
-        self.listener = Listener(voice, self.send, self._on_speech_start, self.app_state.settings.recordings_dir)
+        self.listener = Listener(voice, self.send, self._on_speech_start,
+                                 self.app_state.settings.recordings_dir, on_wake=self._on_wake)
         self.speaker = Speaker(voice, self.send, self.send_bytes)
 
     async def send(self, payload: dict[str, Any]) -> None:
@@ -92,7 +96,11 @@ class Session:
                 if message["type"] == "websocket.disconnect":
                     break
                 if message.get("bytes") is not None:
-                    self.listener.strict = self.busy
+                    busy = self.busy
+                    self.listener.strict = busy
+                    self.listener.busy = busy
+                    self.listener.playing = self.speaker.active or self.client_playing
+                    self.listener.self_wake_risk = self.speaker.mentions_wake
                     await self.listener.feed(message["bytes"])
                     continue
                 try:
@@ -164,7 +172,11 @@ class Session:
                 await self.send({"type": "error", "message": "Malformed voice_start."})
                 return
             if await self.listener.start(rate):
-                await self.app_state.activity.record("voice", "microphone on", "speech processed locally")
+                if self.listener.mode == "wake":
+                    detail = f"waiting for '{model_label(self.app_state.voice.prefs.wake_model)}' (processed locally)"
+                else:
+                    detail = "speech processed locally"
+                await self.app_state.activity.record("voice", "microphone on", detail)
         elif kind == "voice_stop":
             was = self.listener.active
             await self.listener.stop()
@@ -179,6 +191,8 @@ class Session:
             await self.speaker.say(text[:500])
         elif kind == "tts_stop":
             await self.speaker.stop(notify=True)
+        elif kind == "wake_now":
+            await self.listener.wake_now()
         else:
             await self.send({"type": "error", "message": f"Unknown message type: {kind!r}"})
 
@@ -186,13 +200,33 @@ class Session:
         """The user started talking. If JARVIS is busy, the user wins."""
         if not self.busy:
             return
+        await self._barge_in("JARVIS stopped because you spoke")
+
+    async def _on_wake(self, score: float, verify: asyncio.Task | None) -> None:
+        label = model_label(self.app_state.voice.prefs.wake_model)
+        if verify is None:
+            await self.app_state.activity.record("voice", "wake word", "listening on request")
+        else:
+            verify.add_done_callback(lambda t: self._log_wake_outcome(t, label, score))
+        if self.busy:
+            await self._barge_in(f"JARVIS stopped because you said '{label}'")
+
+    def _log_wake_outcome(self, task: asyncio.Task, label: str, score: float) -> None:
+        if task.cancelled():
+            return
+        confirmed = task.exception() is None and task.result()
+        detail = (f"'{label}' heard (confidence {score:.2f})" if confirmed
+                  else f"ignored a sound like '{label}': not confirmed by speech recognition")
+        asyncio.create_task(self.app_state.activity.record("voice", "wake word", detail))
+
+    async def _barge_in(self, detail: str) -> None:
         stopped_turn = await self._cancel_turn()
         await self.speaker.stop(notify=True)
         self.client_playing = False
         if stopped_turn:
             await self.send({"type": "cancelled"})
             await self.send({"type": "status", "state": "idle"})
-        await self.app_state.activity.record("voice", "barge-in", "JARVIS stopped because you spoke")
+        await self.app_state.activity.record("voice", "barge-in", detail)
 
     async def _run_turn(self, text: str, conv_id: str | None, speak: bool, spoken: bool = False) -> None:
         speaking = False

@@ -33,7 +33,19 @@ export function VoicePanel({ voice, onOpenSettings }: { voice: VoiceApi; onOpenS
   const live = voice.micState === "listening" || voice.micState === "loading" || voice.micState === "paused";
   const stt = voice.status?.stt;
   const activeVoice = voice.status?.tts.voices.find((v) => v.id === voice.status?.tts.active_voice);
-  const state = voice.speaking ? "speaking" : voice.userSpeaking ? "hearing" : voice.micState;
+  const wakeMode = voice.micState === "listening" && voice.mode === "wake";
+  const armed = wakeMode && voice.phase === "armed";
+  const state = voice.speaking ? "speaking" : voice.userSpeaking ? "hearing" : armed ? "armed" : voice.micState;
+  const label = voice.speaking
+    ? "JARVIS speaking"
+    : voice.userSpeaking
+      ? "Hearing you"
+      : armed
+        ? `Waiting for “${voice.wakeLabel}”`
+        : wakeMode
+          ? "Listening for your request"
+          : MIC_LABEL[voice.micState];
+  const device = stt?.device === "cuda" ? ` · GPU ${stt.compute_type ?? ""}`.trimEnd() : stt?.device ? " · CPU" : "";
 
   return (
     <HudPanel
@@ -47,11 +59,22 @@ export function VoicePanel({ voice, onOpenSettings }: { voice: VoiceApi; onOpenS
     >
       <div className={`mic-status mic-status--${state}`} role="status" aria-live="polite">
         <span className="mic-status__dot" />
-        <span className="mic-status__label">
-          {voice.speaking ? "JARVIS speaking" : voice.userSpeaking ? "Hearing you" : MIC_LABEL[voice.micState]}
-        </span>
+        <span className="mic-status__label">{label}</span>
         {live && <span className="mic-status__live">LIVE</span>}
       </div>
+      {armed && (
+        <div className="wake-row">
+          <button className="btn btn--ghost" onClick={voice.talkNow} title="Take a request now, without the wake word (Ctrl+Shift+J)">
+            Talk now
+          </button>
+          <span className="hint">Audio is checked on this computer for the wake word, then discarded.</span>
+        </div>
+      )}
+      {voice.needsGesture && (
+        <p className="voice-notice" role="alert">
+          The microphone is open but your browser needs a click first: click anywhere or press a key to start listening.
+        </p>
+      )}
       <LevelMeter level={live ? voice.micLevel : voice.outLevel} />
       <dl className="kv kv--compact">
         <div>
@@ -59,8 +82,14 @@ export function VoicePanel({ voice, onOpenSettings }: { voice: VoiceApi; onOpenS
           <dd title={voice.deviceLabel}>{live && voice.deviceLabel ? voice.deviceLabel : "—"}</dd>
         </div>
         <div>
+          <dt>Activation</dt>
+          <dd>{voice.prefs.activation === "wake_word" ? `Wake word · ${voice.wakeLabel}` : "Mic button"}</dd>
+        </div>
+        <div>
           <dt>Recognition</dt>
-          <dd>{stt ? (stt.installed ? `whisper ${stt.model}` : "not installed") : "—"}</dd>
+          <dd title={stt?.device_note ?? undefined}>
+            {stt ? (stt.installed ? `whisper ${stt.model}${device}` : "not installed") : "—"}
+          </dd>
         </div>
         <div>
           <dt>Voice</dt>

@@ -23,12 +23,15 @@ class STTUnavailable(RuntimeError):
 
 
 class SpeechToText:
-    def __init__(self, models_dir: Path, model: str, device: str = "cpu",
-                 compute_type: str = "int8", language: str | None = "en"):
+    def __init__(self, models_dir: Path, model: str, device: str = "auto",
+                 compute_type: str = "auto", language: str | None = "en"):
         self.model_name = model
         self.model_path = Path(models_dir) / "whisper" / model
-        self.device = device
-        self.compute_type = compute_type
+        self.requested_device = device       # cpu | cuda | auto
+        self.requested_compute = compute_type
+        self.device = "cpu"                  # what is actually used, once loaded
+        self.compute_type = "int8"
+        self.device_note: str | None = None  # why the GPU isn't used, if it isn't
         self.language = language
         self._model = None
         self._load_lock = threading.Lock()
@@ -54,6 +57,7 @@ class SpeechToText:
                     f"(expected in {self.model_path}). Run: python scripts/download_models.py"
                 )
                 raise STTUnavailable(self.error)
+            self.device, self.compute_type, self.device_note = self._choose_device()
             try:
                 from faster_whisper import WhisperModel
 
@@ -65,6 +69,34 @@ class SpeechToText:
                 self.error = f"Couldn't load speech recognition model '{self.model_name}': {exc}"
                 log.exception("Whisper load failed")
                 raise STTUnavailable(self.error) from exc
+
+    def _choose_device(self) -> tuple[str, str, str | None]:
+        """Pick cuda or cpu. The GPU is used only after a crash-safe self-test."""
+        want = (self.requested_device or "auto").lower()
+
+        def compute(device: str) -> str:
+            ct = (self.requested_compute or "auto").lower()
+            if ct == "auto":
+                return "float16" if device == "cuda" else "int8"
+            return ct
+
+        if want == "cpu":
+            return "cpu", compute("cpu"), None
+        from jarvis.voice import gpu
+
+        if gpu.cuda_device_count() == 0:
+            note = "No usable NVIDIA GPU found (driver missing or no CUDA device); using the CPU."
+            if want == "cuda":
+                log.warning(note)
+            return "cpu", compute("cpu"), note
+        result = gpu.probe(self.model_path, compute("cuda"))
+        if result.ok:
+            log.info("GPU self-test passed in %.1fs", result.seconds)
+            return "cuda", compute("cuda"), None
+        note = (f"GPU found but Whisper couldn't run on it, so the CPU is used. {result.detail}. "
+                "Install cuBLAS with: pip install -r backend/requirements-gpu.txt")
+        log.warning(note)
+        return "cpu", compute("cpu"), note
 
     def transcribe(self, audio: np.ndarray, final: bool = True) -> str:
         """Transcribe 16 kHz mono float32 audio (blocking)."""

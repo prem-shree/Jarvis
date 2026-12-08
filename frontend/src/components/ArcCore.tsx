@@ -11,6 +11,7 @@ interface Props {
 const SPEED: Record<CoreState, number> = {
   offline: 0.05,
   idle: 0.18,
+  armed: 0.22,
   listening: 0.3,
   hearing: 0.55,
   processing: 0.6,
@@ -20,7 +21,8 @@ const SPEED: Record<CoreState, number> = {
 };
 
 // Hue per state: cyan by default, mint while hearing the user.
-const HUE: Partial<Record<CoreState, string>> = { hearing: "90, 255, 200" };
+// Armed (waiting for the wake word) is a soft amber: the mic is open.
+const HUE: Partial<Record<CoreState, string>> = { hearing: "90, 255, 200", armed: "255, 196, 92" };
 
 /** Animated holographic core, drawn on a canvas at device resolution. */
 export function ArcCore({ state, energy }: Props) {

@@ -116,12 +116,28 @@ export class MicCapture {
     analyser.smoothingTimeConstant = 0.6;
     source.connect(analyser);
     source.connect(node);
-    if (ctx.state === "suspended") await ctx.resume();
+    // Without a recent click/keypress (e.g. listening started automatically
+    // on page load) the browser may hold the audio graph suspended and leave
+    // resume() pending: don't wait on it forever. Check `suspended`.
+    if (ctx.state === "suspended") {
+      await Promise.race([ctx.resume(), new Promise((r) => setTimeout(r, 400))]).catch(() => {});
+    }
     this.ctx = ctx;
     this.node = node;
     this.analyser = analyser;
     this.timeBuf = new Float32Array(analyser.fftSize);
     this.freqBuf = new Uint8Array(analyser.frequencyBinCount);
+  }
+
+  /** True when the browser is waiting for a user gesture before audio runs. */
+  get suspended(): boolean {
+    return this.ctx?.state === "suspended";
+  }
+
+  /** Call from a user gesture to start a suspended capture. */
+  async resume(): Promise<boolean> {
+    if (this.ctx?.state === "suspended") await this.ctx.resume().catch(() => {});
+    return this.ctx?.state === "running";
   }
 
   /** Pause/resume sending frames without releasing the device. */

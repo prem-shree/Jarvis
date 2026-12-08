@@ -41,7 +41,7 @@ export function Waveform({ state, energy, spectrum }: Props) {
     const draw = (now: number) => {
       const { width: w, height: h } = canvas.getBoundingClientRect();
       const s = stateRef.current;
-      const base = s === "offline" ? 0.01 : s === "idle" ? 0.04 : 0.1;
+      const base = s === "offline" ? 0.01 : s === "idle" || s === "armed" ? 0.04 : 0.1;
       const e = Math.min(1, energy.current);
       ctx.clearRect(0, 0, w, h);
       const bw = w / BARS;
@@ -62,7 +62,10 @@ export function Waveform({ state, energy, spectrum }: Props) {
         levels[i] += (target - levels[i]) * 0.18;
         const bh = Math.max(1, levels[i] * h * 0.9);
         const alpha = s === "offline" ? 0.2 : 0.35 + levels[i] * 0.65;
-        ctx.fillStyle = s === "hearing" ? `rgba(120, 255, 200, ${alpha})` : `rgba(0, 229, 255, ${alpha})`;
+        ctx.fillStyle =
+          s === "hearing" ? `rgba(120, 255, 200, ${alpha})`
+            : s === "armed" ? `rgba(255, 196, 92, ${alpha})`
+            : `rgba(0, 229, 255, ${alpha})`;
         ctx.fillRect(i * bw + bw * 0.2, (h - bh) / 2, bw * 0.6, bh);
       }
       raf = requestAnimationFrame(draw);

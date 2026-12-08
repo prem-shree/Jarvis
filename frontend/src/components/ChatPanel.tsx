@@ -18,6 +18,8 @@ interface Props {
   onToggleMic: () => void;
   /** Live (interim) transcription of what the user is saying. */
   partial: string;
+  /** Wake-word mode: the phrase while waiting for it, "" once awake; null otherwise. */
+  wakeHint?: string | null;
   userSpeaking: boolean;
 }
 
@@ -41,7 +43,7 @@ function Markdown({ text }: { text: string }) {
 
 export function ChatPanel({
   messages, streaming, state, adminTitle, error, canSend, onSend, onCancel,
-  micState, onToggleMic, partial, userSpeaking,
+  micState, onToggleMic, partial, userSpeaking, wakeHint,
 }: Props) {
   const [draft, setDraft] = useState("");
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -139,7 +141,9 @@ export function ChatPanel({
           placeholder={
             !canSend
               ? "Waiting for backend link…"
-              : micOpen
+              : micOpen && wakeHint
+                ? `Say “${wakeHint}”, then your request… or type here`
+                : micOpen
                 ? "Listening: just talk, or type here…"
                 : "Speak your mind… (Enter to send, Shift+Enter for a new line)"
           }

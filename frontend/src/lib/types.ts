@@ -1,12 +1,17 @@
 export type CoreState =
   | "offline"
   | "idle"
+  | "armed"
   | "listening"
   | "hearing"
   | "processing"
   | "thinking"
   | "responding"
   | "speaking";
+
+export type VoiceMode = "manual" | "wake";
+/** off: mic closed · listening: manual mode · armed: waiting for the wake word · awake: taking a request */
+export type VoicePhase = "off" | "listening" | "armed" | "awake";
 
 export interface VoicePrefs {
   voice: string;
@@ -17,6 +22,19 @@ export interface VoicePrefs {
   speak_typed: boolean;
   end_silence_ms: number;
   retain_audio: boolean;
+  activation: "wake_word" | "manual";
+  wake_model: string;
+  wake_sensitivity: number;
+  followup_s: number;
+  wake_chime: boolean;
+  interrupt_on_speech: boolean;
+  wake_autostart: boolean;
+}
+
+export interface WakeModelInfo {
+  id: string;
+  label: string;
+  builtin: boolean;
 }
 
 export interface VoiceInfo {
@@ -29,8 +47,24 @@ export interface VoiceInfo {
 }
 
 export interface VoiceStatus {
-  stt: { model: string; installed: boolean; loaded: boolean; error: string | null };
+  stt: {
+    model: string;
+    installed: boolean;
+    loaded: boolean;
+    error: string | null;
+    device: string | null;
+    compute_type: string | null;
+    requested_device: string | null;
+    device_note: string | null;
+  };
   tts: { installed: boolean; voices: VoiceInfo[]; active_voice: string | null };
+  wake: {
+    installed: boolean;
+    models: WakeModelInfo[];
+    active_model: string;
+    active_label: string;
+    threshold: number;
+  };
   models_dir: string;
   local_only: boolean;
   retain_audio: boolean;
@@ -94,10 +128,20 @@ export type ServerEvent =
   | { type: "error"; message: string }
   | { type: "activity"; entry: ActivityEntry }
   | { type: "pong" }
-  | { type: "voice_state"; listening: boolean; loading: boolean }
-  | { type: "voice_error"; component: "mic" | "stt" | "tts" | "vad"; message: string }
+  | {
+      type: "voice_state";
+      listening: boolean;
+      loading: boolean;
+      mode?: VoiceMode;
+      phase?: VoicePhase;
+      wake_model?: string;
+      reason?: string;
+    }
+  | { type: "voice_error"; component: "mic" | "stt" | "tts" | "vad" | "wake"; message: string }
+  | { type: "wake"; model: string; score: number; source: "voice" | "manual" }
+  | { type: "wake_rejected" }
   | { type: "vad"; event: "speech_start" | "speech_end"; utterance: number; reason?: string }
-  | { type: "transcript"; utterance: number; text: string; final: boolean }
+  | { type: "transcript"; utterance: number; text: string; final: boolean; discarded?: boolean }
   | { type: "tts_start"; speech_id: number; sample_rate: number; voice: string }
   | { type: "tts_end"; speech_id: number }
   | { type: "tts_stop"; speech_id: number }

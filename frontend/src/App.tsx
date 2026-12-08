@@ -18,6 +18,7 @@ import type { ActivityEntry, ChatMessage, Conversation, CoreState, Health, Messa
 const STATE_LABEL: Record<CoreState, string> = {
   offline: "Offline",
   idle: "Standing by",
+  armed: "Waiting for wake word",
   listening: "Listening",
   hearing: "Hearing you",
   processing: "Processing",
@@ -139,7 +140,9 @@ export function App() {
           : turnBusy
             ? turnState
             : micOn
-              ? "listening"
+              ? voice.mode === "wake" && voice.phase === "armed"
+                ? "armed"
+                : "listening"
               : "idle";
   const busy = turnBusy || voice.speaking;
 
@@ -204,6 +207,10 @@ export function App() {
         e.preventDefault();
         voice.toggleMic();
       }
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "j") {
+        e.preventDefault();
+        voice.talkNow();
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -229,7 +236,7 @@ export function App() {
           <div className={`core core--${coreState}`}>
             <ArcCore state={coreState} energy={energy} />
             <div className="core__label">
-              <span>{STATE_LABEL[coreState]}</span>
+              <span>{coreState === "armed" ? `Say “${voice.wakeLabel}”` : STATE_LABEL[coreState]}</span>
             </div>
             <Waveform state={coreState} energy={energy} spectrum={voice.spectrum} />
           </div>
@@ -246,6 +253,7 @@ export function App() {
             onToggleMic={voice.toggleMic}
             partial={voice.partial}
             userSpeaking={voice.userSpeaking}
+            wakeHint={micOn && voice.mode === "wake" ? (voice.phase === "armed" ? voice.wakeLabel : "") : null}
           />
         </section>
 
@@ -262,6 +270,9 @@ export function App() {
             llmReady={llmReady}
             sttReady={voice.status ? voice.status.stt.installed : null}
             ttsReady={voice.status ? voice.status.tts.installed : null}
+            wakeReady={voice.status ? voice.status.wake.installed : null}
+            wakeOn={voice.prefs.activation === "wake_word"}
+            sttDevice={voice.status?.stt.device ?? null}
           />
         </aside>
       </main>

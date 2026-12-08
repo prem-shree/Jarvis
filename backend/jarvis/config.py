@@ -54,8 +54,8 @@ class Settings(BaseSettings):
     # --- Voice (Phase 2) --------------------------------------------------------
     models_dir: Path = REPO_ROOT / "models"
     stt_model: str = "base.en"          # folder under models/whisper/
-    stt_device: str = "cpu"             # cpu | cuda | auto
-    stt_compute_type: str = "int8"      # int8 (CPU) | float16 (GPU) | default
+    stt_device: str = "auto"            # auto (GPU if it passes a self-test) | cuda | cpu
+    stt_compute_type: str = "auto"      # auto = float16 on GPU, int8 on CPU
     stt_language: str | None = "en"     # None = auto-detect (multilingual models)
     tts_default_voice: str = "en_GB-alan-medium"
     recordings_dir: Path = REPO_ROOT / "data" / "recordings"

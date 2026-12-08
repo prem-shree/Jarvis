@@ -28,10 +28,12 @@
 │ brain/llm.py ──────── Anthropic SDK (AsyncAnthropic, streaming)                 │
 │ brain/persona.py ──── static persona (cacheable) + per-turn context note        │
 │                                                                                 │
-│ voice/session.py ──── Listener: PCM → VAD → utterance → Whisper → transcript    │
+│ voice/session.py ──── Listener: PCM → [wake word] → VAD → Whisper → transcript  │
 │                       Speaker:  reply text → sentences → Piper → PCM            │
 │ voice/vad.py ──────── streaming Silero VAD + utterance segmenter                │
+│ voice/wakeword.py ─── openWakeWord models on onnxruntime ("Hey JARVIS")         │
 │ voice/stt.py ──────── faster-whisper (CTranslate2, int8 CPU / fp16 GPU)         │
+│ voice/gpu.py ──────── NVIDIA detection + crash-safe GPU self-test               │
 │ voice/tts.py ──────── Piper voices (ONNX)                                       │
 │ voice/text.py ─────── markdown → speakable sentences (incremental)              │
 │ voice/engines.py ──── shared, lazily-loaded models + persisted voice prefs      │
@@ -40,7 +42,7 @@
 │ core/activity.py ──── durable activity log + live push                          │
 │ storage/db.py ─────── SQLite (WAL): conversations, messages, activity, settings │
 │                                                                                 │
-│ Later phases plug in here: wake word (Phase 3) · memory/ · tools/ · monitor/ …   │
+│ Later phases plug in here: memory/ · tools/ · monitor/ …                         │
 └─────────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -58,7 +60,7 @@
 6. The reply is saved with metadata (model, tokens, latency, time to first token), and the turn is written to the activity log.
 7. **Cancel** (`Esc` or Stop) cancels the task, which closes the HTTP stream to the API. The partial reply is saved and marked `interrupted`, so the next turn still has coherent context.
 
-## Voice pipeline (Phase 2)
+## Voice pipeline (Phases 2–3)
 
 ### Why the browser captures and plays audio
 
@@ -129,11 +131,63 @@ Audio chunks carry a `speech_id`, so chunks still in flight from a cancelled rep
 | Backend restarts or the link drops | The mic goes to **paused**: the device stays open but nothing is sent, and the indicator shows "Mic paused". On reconnect the UI sends `voice_start` again and listening resumes. |
 | Malformed audio (odd length, larger than 64 KB per frame) | Ignored. |
 
+### Wake word (Phase 3)
+
+The wake word runs **inside the Listener on the audio stream it already receives**: no new connection, no browser-side model. The Listener has two modes, fixed when the mic is switched on (switching in settings restarts the session; the mic stays open):
+
+- **manual**: Phase 2 behaviour, unchanged.
+- **wake**: a small state machine timed in *audio samples*, not wall-clock time, so it is exact and testable.
+
+```
+            "Hey JARVIS" (score ≥ threshold, not self-triggered)
+  ARMED ───────────────────────────────────────────────────────▶ AWAKE
+  detector only: features → score → dropped                      VAD + Whisper, as Phase 2
+  no VAD, no Whisper, nothing kept beyond a 2 s ring buffer       │
+    ▲                                                            │ request → chat turn → reply
+    │  8 s without a request · follow-up window over ·           │ follow-up window (default 6 s)
+    │  Whisper did not confirm the phrase                         │ "Talk now" also enters AWAKE
+    └────────────────────────────────────────────────────────────┘
+```
+
+**Detector** (`voice/wakeword.py`) re-implements openWakeWord 0.6's streaming inference directly on onnxruntime:
+- melspectrogram → Google speech embedding (76 frames, step 8) → a per-phrase classifier over the last 16 embeddings, one score per 80 ms.
+- The reference package needs tflite, scipy and scikit-learn; onnxruntime is already installed for Silero.
+- Scores were checked against the reference package on real speech and match exactly after its warm-up.
+- Cost: about 1.5 ms of one CPU core per 80 ms of audio (about 2%), on one ONNX thread.
+
+**Why "Hey JARVIS, what time is it" in one breath works.** The detector fires near the end of the phrase. The last 2 s of audio (a ring buffer) are replayed into the VAD, so the request's first words aren't lost. The phrase is then removed from the transcript, tolerating Whisper's spellings ("Jervis", "JAR is") and stray words before the phrase. If only the phrase was said, JARVIS keeps listening for the request.
+
+**Confirmation (false-wake protection).** On its own, the pretrained model also fires on near-misses: about half of "Hey Travis" utterances in testing. So every detection is double-checked. Whisper transcribes the replayed 2 s, once per detection, and must hear the phrase.
+- If it doesn't, the wake is cancelled, everything captured since is discarded, and the Listener re-arms.
+- The first request utterance is held until this check finishes.
+- Measured on real models: true wakes 20/20, near-misses that reached Claude 0/40.
+
+**Self-trigger prevention.** JARVIS's own voice can reach the microphone, so:
+1. the browser's echo cancellation stays on;
+2. while JARVIS's speech is playing, and for 1 s after, the threshold rises halfway to 1.0;
+3. if the reply text being spoken contains the wake word ("I am JARVIS", "J.A.R.V.I.S."), detection is suspended until 1 s after that playback ends;
+4. there is a 2 s refractory period after each detection, and the detector is reset;
+5. optionally (*Interrupt JARVIS by talking* off), plain speech can't interrupt JARVIS at all, only the wake word or Stop can.
+
+**Interruption.** Saying the wake word while JARVIS talks uses the same barge-in path as Phase 2: cancel the turn, stop the Speaker, `tts_stop`, and log it. The UI also stops playback locally the moment the `wake` event arrives.
+
+**Failure handling.** A missing or corrupt wake model is reported (`voice_error` with component `wake`) and the mic doesn't start. JARVIS never silently falls back to transcribing everything.
+
+### GPU for Whisper
+
+`JARVIS_STT_DEVICE=auto` (the default) does the following when Whisper first loads:
+1. checks that CTranslate2 sees a CUDA device;
+2. runs `python -m jarvis.voice.gpu` in a **child process** that loads Whisper on the GPU and transcribes a second of audio;
+3. uses CUDA (float16) only if that succeeds. Otherwise it uses the CPU (int8) and records `device_note` (shown in the UI and by `scripts/doctor.py`).
+
+The child process is there because a missing CUDA library can abort a process from native code rather than raise. CTranslate2 needs only the driver plus cuBLAS 12: the Windows wheel bundles cuDNN 9 and the Linux library links it statically. `requirements-gpu.txt` provides cuBLAS through NVIDIA's pip package, and `voice/gpu.py` makes it findable: `add_dll_directory`/`PATH` on Windows, a global preload on Linux.
+
 ### Privacy
 
+- **Waiting for the wake word:** each 80 ms of audio becomes features and a score and is dropped. The only audio kept is a 2 s in-memory ring buffer, which is overwritten continuously. Whisper runs only on a detection, to confirm it. An unconfirmed wake is logged *without* any of its words.
 - Raw audio is held **in memory only** for the utterance being transcribed, then discarded.
 - Opt-in `retain_audio` writes a WAV file per recognised utterance to `data/recordings/` (git-ignored). Turning it on or off is written to the activity log.
-- The mic is **never** turned on automatically: it starts off on every page load and on every backend start. Turning it on or off is logged with the reason (user, or connection closed).
+- The mic is not turned on automatically: it starts off on every page load and on every backend start. The single exception is the opt-in *Listen for the wake word as soon as JARVIS opens* (off by default). It is shown as MIC LIVE and logged like any mic start. Turning it on or off is logged with the reason (user, or connection closed).
 - While the mic is open, the HUD shows a red **MIC LIVE** chip in the header, a red mic button, and a LIVE badge in the Voice panel. The browser shows its own recording indicator as well.
 - Speech models run from local files under `models/`. Network access happens only during the explicit `scripts/download_models.py` step; nothing is downloaded at runtime.
 
@@ -157,10 +211,13 @@ Audio chunks carry a `speech_id`, so chunks still in flight from a cancelled rep
 | → | *binary* | microphone PCM: 16 kHz, mono, int16 little-endian, 32 ms per frame |
 | → | `playback` | `active`: whether the UI is currently playing speech |
 | → | `tts_preview` / `tts_stop` | optional `text` / none |
-| ← | `voice_state` | `listening`, `loading` |
-| ← | `voice_error` | `component` (mic, stt, tts or vad), `message` |
+| → | `wake_now` | none: wake-word mode, take a request without the phrase ("Talk now") |
+| ← | `voice_state` | `listening`, `loading`, `mode` (manual or wake), `phase` (off, listening, armed or awake), `wake_model`, `reason` (`timeout` or `not_confirmed`) |
+| ← | `wake` | `model`, `score`, `source` (`voice` or `manual`) |
+| ← | `wake_rejected` | none: the detection wasn't confirmed; the Listener re-armed |
+| ← | `voice_error` | `component` (mic, stt, tts, vad or wake), `message` |
 | ← | `vad` | `event` (speech_start or speech_end), `utterance` |
-| ← | `transcript` | `utterance`, `text`, `final` |
+| ← | `transcript` | `utterance`, `text`, `final`; `discarded` when it belonged to an unconfirmed wake |
 | ← | `tts_start` / `tts_end` / `tts_stop` | `speech_id`; `tts_start` also carries `sample_rate` and `voice` |
 | ← | *binary* | `uint32` speech_id, then int16 PCM at `tts_start.sample_rate` |
 | ← | `voice_settings` | the new settings, broadcast to every connected UI after a change |
@@ -177,6 +234,9 @@ Audio chunks carry a `speech_id`, so chunks still in flight from a cancelled rep
 | Destructive actions | Phase 1 has none except deleting a conversation, which needs confirmation in the UI and is logged. Phase 5 adds a confirmation gate (below). |
 | A website listening through your microphone | The microphone stream only goes to `/ws`, which is Origin-checked. Capture needs your click, and the browser's permission and indicator still apply. |
 | Retained or leaked audio | Audio is kept in memory only, per utterance. Retention is off by default; it is opt-in, logged, and stored locally. |
+| Always-on listening | Wake-word mode starts only when you turn the mic on (or opt in to auto-start) and is always shown as MIC LIVE. Until the phrase is detected *and confirmed*, nothing is transcribed or sent. |
+| Unaddressed speech reaching Claude | Two independent checks: the wake detector, then Whisper must hear the phrase. Near-misses are discarded before transcription results leave the Listener. |
+| Tampered model downloads | Wake-word models are pinned by SHA-256 in `download_models.py`. Whisper and Piper come from their official Hugging Face repositories. |
 
 ### Phase 5 confirmation gate (planned design)
 
@@ -195,14 +255,15 @@ Tools will declare a risk level: `read`, `safe-write` or `sensitive`. A sensitiv
 | STT (Phase 2) | faster-whisper `base.en`, int8 on CPU (configurable: `small.en`, multilingual, or CUDA) | Accurate, private and offline. About 0.5 s to transcribe a sentence on CPU. |
 | TTS (Phase 2) | Piper 1.9 (`piper-tts`), default voice `en_GB-alan-medium` | Natural and very fast (30x real time on CPU), so speech starts quickly and stops instantly. |
 | Audio I/O (Phase 2) | Browser `getUserMedia`, AudioWorklet and Web Audio | Echo cancellation, permission UI, works on Windows without native audio dependencies (see above). |
-| Wake word (Phase 3) | openWakeWord ("hey jarvis" model available) | Runs locally and costs very little CPU. |
+| Wake word (Phase 3) | openWakeWord's pretrained models, run by our own ~150-line onnxruntime port of its streaming pipeline, plus Whisper confirmation | Accurate, offline, about 2% of one core. Avoids tflite, scipy and scikit-learn. Porcupine needs an account key and the free tier is limited; Whisper keyword spotting alone would mean always-on transcription. |
+| GPU | CTranslate2 CUDA, float16, chosen automatically after a child-process self-test | A broken CUDA install can't crash the backend. Only cuBLAS is needed from pip. |
 | Monitoring (Phase 7) | psutil + NVML (pynvml) + LibreHardwareMonitor or lm-sensors | Covers Windows and Linux. |
 
 ## Phase roadmap
 
 1. **AI chatbot + HUD** (done): streaming chat, sessions, activity log, interruption.
 2. **Voice** (done): local VAD, STT and TTS, continuous listening, barge-in, a live transcript, voice settings, and privacy controls.
-3. **Wake word:** openWakeWord ("hey jarvis") runs on the same 16 kHz stream the Listener already receives. Utterances are only acted on after the wake word, or within a follow-up window after a reply.
+3. **Wake word** (done): offline "Hey JARVIS" with Whisper confirmation, self-trigger guard, follow-up window, Talk now, configurable phrase, sensitivity and activation, plus automatic NVIDIA GPU use for Whisper.
 4. **Persistent memory:** a `memory` table plus Claude's memory tool for preferences and facts, which the user can view and delete in the UI.
 5. **Computer control:** a tool-use agent loop (manual loop, so every call can be gated) over allow-listed tools, behind the confirmation gate.
 6. **Internet:** Claude server-side web search and web fetch tools, with citations shown in the UI.

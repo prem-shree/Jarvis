@@ -6,7 +6,7 @@ const MODULES: { name: string; phase: number; online?: boolean }[] = [
   { name: "Activity log", phase: 1, online: true },
   { name: "Speech recognition", phase: 2, online: true },
   { name: "Speech synthesis", phase: 2, online: true },
-  { name: "Wake word", phase: 3 },
+  { name: "Wake word", phase: 3, online: true },
   { name: "Long-term memory", phase: 4 },
   { name: "Computer control", phase: 5 },
   { name: "Web research", phase: 6 },
@@ -17,9 +17,12 @@ interface Props {
   llmReady: boolean | null;
   sttReady: boolean | null;
   ttsReady: boolean | null;
+  wakeReady?: boolean | null;
+  wakeOn?: boolean;
+  sttDevice?: string | null;
 }
 
-export function ModulesPanel({ llmReady, sttReady, ttsReady }: Props) {
+export function ModulesPanel({ llmReady, sttReady, ttsReady, wakeReady = null, wakeOn = true, sttDevice = null }: Props) {
   return (
     <HudPanel title="Subsystems" className="modules">
       <ul className="module-list">
@@ -27,14 +30,19 @@ export function ModulesPanel({ llmReady, sttReady, ttsReady }: Props) {
           const missing =
             (m.name.startsWith("AI") && llmReady === false) ||
             (m.name === "Speech recognition" && sttReady === false) ||
-            (m.name === "Speech synthesis" && ttsReady === false);
+            (m.name === "Speech synthesis" && ttsReady === false) ||
+            (m.name === "Wake word" && wakeOn && wakeReady === false);
           const warn = missing;
-          const cls = warn ? "warn" : m.online ? "on" : "off";
+          const disabled = m.name === "Wake word" && !wakeOn;
+          const cls = warn ? "warn" : disabled ? "off" : m.online ? "on" : "off";
+          let tag = warn ? (m.name.startsWith("AI") ? "NO API KEY" : "NO MODEL") : m.online ? "ONLINE" : `PHASE ${m.phase}`;
+          if (!warn && disabled) tag = "OFF";
+          if (!warn && m.name === "Speech recognition" && sttDevice) tag = sttDevice === "cuda" ? "ONLINE · GPU" : "ONLINE · CPU";
           return (
             <li key={m.name} className={`module--${cls}`}>
               <span className="dot" />
               <span>{m.name}</span>
-              <span className="module__tag">{warn ? (m.name.startsWith("AI") ? "NO API KEY" : "NO MODEL") : m.online ? "ONLINE" : `PHASE ${m.phase}`}</span>
+              <span className="module__tag">{tag}</span>
             </li>
           );
         })}

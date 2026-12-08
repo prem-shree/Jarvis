@@ -1,0 +1,7 @@
+# Optional: run Whisper on an NVIDIA GPU (Windows or Linux).
+# Needs an NVIDIA driver recent enough for CUDA 12 (R525 or newer; any current
+# Game Ready / Studio driver). Besides the driver, CTranslate2 needs only
+# cuBLAS 12, which this package provides: no CUDA Toolkit install is required.
+# (cuDNN is already bundled with CTranslate2.)
+-r requirements.txt
+nvidia-cublas-cu12>=12.4,<13

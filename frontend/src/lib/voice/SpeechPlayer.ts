@@ -60,6 +60,32 @@ export class SpeechPlayer {
     if (this.element?.paused) void this.element.play().catch(() => {});
   }
 
+  /**
+   * A short two-note cue: rising when JARVIS wakes, falling when it goes
+   * back to waiting. Quiet, tonal and brief, so it doesn't sound like speech
+   * to the microphone. Needs the audio graph unlocked (a prior click).
+   */
+  chime(kind: "wake" | "sleep") {
+    const ctx = this.ctx;
+    if (!ctx || !this.gain || ctx.state !== "running") return;
+    const notes = kind === "wake" ? [659.25, 987.77] : [659.25, 440];
+    const t0 = ctx.currentTime + 0.01;
+    notes.forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const env = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.value = freq;
+      const start = t0 + i * 0.09;
+      env.gain.setValueAtTime(0, start);
+      env.gain.linearRampToValueAtTime(0.18, start + 0.012);
+      env.gain.exponentialRampToValueAtTime(0.001, start + 0.16);
+      osc.connect(env);
+      env.connect(this.gain!);
+      osc.start(start);
+      osc.stop(start + 0.17);
+    });
+  }
+
   setVolume(v: number) {
     this.volume = Math.max(0, Math.min(1, v));
     if (this.gain && this.ctx) this.gain.gain.setTargetAtTime(this.volume, this.ctx.currentTime, 0.02);

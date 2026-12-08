@@ -15,9 +15,10 @@ CAPABILITIES_ONLINE = [
     "Text conversation with memory of the current conversation thread",
     "Voice conversation: the administrator can speak to you (transcribed locally) and "
     "your replies can be read aloud by a local voice; they can interrupt you by talking",
+    "Wake word: the administrator can say \"Hey JARVIS\" (detected locally) to start a spoken "
+    "request hands-free, or use the mic button",
 ]
 CAPABILITIES_PENDING = [
-    "wake-word activation (\"Hey Jarvis\")",
     "long-term memory across conversations",
     "controlling applications, files, keyboard or mouse",
     "live web search and reading web pages",

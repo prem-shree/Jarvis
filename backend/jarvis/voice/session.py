@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import re
 import struct
 import time
 import wave
@@ -27,6 +28,7 @@ from jarvis.voice.stt import STTUnavailable
 from jarvis.voice.text import SentenceChunker
 from jarvis.voice.tts import TTSUnavailable
 from jarvis.voice.vad import FRAME, SAMPLE_RATE, Segmenter, SegmenterConfig
+from jarvis.voice.wakeword import WakeWordUnavailable, model_keywords, sensitivity_to_threshold
 
 log = logging.getLogger("jarvis.voice")
 
@@ -48,22 +50,115 @@ def save_wav(path: Path, audio: np.ndarray, sample_rate: int = SAMPLE_RATE) -> N
         w.writeframes(pcm)
 
 
+WAKE_REPLAY_S = 2.0             # audio before the detection replayed on wake (covers the phrase)
+WAKE_LISTEN_S = 8.0             # after "Hey JARVIS": how long to wait for the request
+WAKE_REFRACTORY_S = 2.0         # ignore further detections right after one
+PLAYBACK_GUARD_TAIL_S = 1.0     # JARVIS's voice still echoing after playback ends
+CHAT_GRACE_S = 3.0              # time for a final transcript to become a chat turn
+
+
+_LEADING_FILLER = {"hey", "hi", "hay", "hello", "ok", "okay", "a", "oh", "yo"}
+
+
+def _similar(word: str, key: str) -> bool:
+    """Equal, or one edit apart for longer words (Whisper's "Jervis", "Jarvi")."""
+    if word == key:
+        return True
+    if len(key) < 5 or abs(len(word) - len(key)) > 1:
+        return False
+    prev = list(range(len(key) + 1))
+    for i, cw in enumerate(word, 1):
+        cur = [i]
+        for j, ck in enumerate(key, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (cw != ck)))
+        prev = cur
+    return prev[-1] <= 1
+
+
+def strip_wake_phrase(text: str, keywords: list[str], search_words: int = 1) -> str:
+    """Remove the wake phrase ("Hey JARVIS,") from a transcribed request.
+
+    search_words > 1 also drops words heard just before the phrase (audio
+    replayed from before the detection can include the tail of other talk).
+    """
+    text = text.strip()
+    if not keywords:
+        return text
+    tokens = list(re.finditer(r"[A-Za-z0-9']+", text))
+    k = len(keywords)
+    for i in range(min(len(tokens) - k + 1, search_words + 1)):
+        if i >= search_words and tokens[i - 1].group().lower() not in _LEADING_FILLER:
+            break                    # only "hey"/"ok" may precede the phrase at the start
+        if not all(_similar(tokens[i + j].group().lower(), keywords[j]) for j in range(k - 1)):
+            continue
+        last = i + k - 1
+        end = None
+        if _similar(tokens[last].group().lower(), keywords[-1]):
+            end = tokens[last].end()
+        elif last + 1 < len(tokens) and _similar(
+                tokens[last].group().lower() + tokens[last + 1].group().lower(), keywords[-1]):
+            end = tokens[last + 1].end()       # split by the recogniser: "JAR is"
+        if end is not None:
+            rest = re.sub(r"^[\s,.!?;:\-\u2013\u2014]+", "", text[end:]).strip()
+            return rest[:1].upper() + rest[1:]
+    return text
+
+
+def contains_wake_phrase(text: str, keywords: list[str]) -> bool:
+    return bool(keywords) and strip_wake_phrase(text, keywords, search_words=12) != text.strip()
+
+
 class Listener:
+    """Microphone audio of one connection -> transcripts.
+
+    Modes (from preferences, fixed when the mic is switched on):
+      manual  Phase 2 behaviour: every utterance is transcribed.
+      wake    "armed": only the wake-word detector runs (no VAD, no Whisper);
+              audio is scored and dropped. On "Hey JARVIS" -> "awake": the
+              request is segmented and transcribed as in manual mode, the
+              conversation continues for a follow-up window after each
+              reply, then it re-arms.
+    Timing uses audio time (samples received), so it is exact and testable.
+    """
+
     def __init__(self, engines: VoiceEngines, send: SendJson,
                  on_speech_start: Callable[[], Awaitable[None]],
-                 recordings_dir: Path):
+                 recordings_dir: Path,
+                 on_wake: Callable[[float, asyncio.Task | None], Awaitable[None]] | None = None):
         self.engines = engines
         self.send = send
         self.on_speech_start = on_speech_start
+        self.on_wake = on_wake
         self.recordings_dir = recordings_dir
         self.active = False
+        self.mode = "manual"
+        self.phase = "off"           # off | listening (manual) | armed | awake (wake)
         self.segmenter = Segmenter(SegmenterConfig())
         self._vad = None
+        self._detector = None
+        self._keywords: list[str] = []
         self._rest = np.zeros(0, dtype=np.float32)
         self._utterance = 0
         self._last_interim = 0.0
         self._interim_task: asyncio.Task | None = None
         self._tasks: set[asyncio.Task] = set()
+        # Set by the session before every feed().
+        self.busy = False            # JARVIS is answering or speaking
+        self.playing = False         # JARVIS's voice is being played
+        self.self_wake_risk = False  # what JARVIS is saying contains the wake word
+        # Wake-mode state, in samples of audio time.
+        self._clock = 0
+        self._awake_until = 0
+        self._refractory_until = 0
+        self._last_playing = -10 ** 9
+        self._history: list[np.ndarray] = []
+        self._history_len = 0
+        self._pending_finals = 0
+        self._last_risky = -10 ** 9
+        self._wake_utterance = 0     # first utterance after a wake: contains the phrase
+        self._verify_task: asyncio.Task | None = None
+        self._discard_through = 0    # utterances belonging to a rejected wake
+        self.last_score = 0.0
 
     @property
     def strict(self) -> bool:
@@ -73,18 +168,35 @@ class Listener:
     def strict(self, value: bool) -> None:
         self.segmenter.strict = value
 
+    def _state(self, loading: bool = False, reason: str | None = None) -> dict[str, Any]:
+        msg = {"type": "voice_state", "listening": self.active, "loading": loading,
+               "mode": self.mode, "phase": self.phase}
+        if self.mode == "wake":
+            msg["wake_model"] = self.engines.prefs.wake_model
+        if reason:
+            msg["reason"] = reason
+        return msg
+
     async def start(self, sample_rate: int) -> bool:
         if sample_rate != SAMPLE_RATE:
             await self.send({"type": "voice_error", "component": "mic",
                              "message": f"Unsupported sample rate {sample_rate}; expected {SAMPLE_RATE}."})
             return False
-        await self.send({"type": "voice_state", "listening": False, "loading": True})
+        prefs = self.engines.prefs
+        self.mode = "wake" if prefs.activation == "wake_word" else "manual"
+        await self.send({**self._state(loading=True), "listening": False})
         try:
             if self._vad is None:
                 self._vad = await asyncio.to_thread(self.engines.vad_factory)
             await asyncio.to_thread(self.engines.stt.load)
+            if self.mode == "wake":
+                self._detector = await asyncio.to_thread(self.engines.wake.detector, prefs.wake_model)
+                self._keywords = model_keywords(prefs.wake_model)
         except STTUnavailable as exc:
             await self._fail("stt", str(exc))
+            return False
+        except WakeWordUnavailable as exc:
+            await self._fail("wake", f"{exc} Or switch Activation to 'Mic button' in Voice settings.")
             return False
         except Exception as exc:  # VAD model / onnxruntime problems
             log.exception("voice start failed")
@@ -92,40 +204,174 @@ class Listener:
             return False
         self._vad.reset()
         self.segmenter.reset()
-        self.segmenter.cfg.end_silence_ms = self.engines.prefs.end_silence_ms
+        self.segmenter.cfg.end_silence_ms = prefs.end_silence_ms
         self._rest = np.zeros(0, dtype=np.float32)
+        self._clock = 0
+        self._refractory_until = 0
+        self._last_playing = self._last_risky = -10 ** 9
+        self._history, self._history_len = [], 0
+        self.phase = "armed" if self.mode == "wake" else "listening"
         self.active = True
-        await self.send({"type": "voice_state", "listening": True, "loading": False})
+        await self.send(self._state())
         return True
 
     async def _fail(self, component: str, message: str) -> None:
         self.active = False
+        self.phase = "off"
         await self.send({"type": "voice_error", "component": component, "message": message})
-        await self.send({"type": "voice_state", "listening": False, "loading": False})
+        await self.send(self._state())
 
     async def stop(self) -> None:
         was = self.active
         self.active = False
+        self.phase = "off"
         self.segmenter.reset()
         self._rest = np.zeros(0, dtype=np.float32)
         if self._interim_task:
             self._interim_task.cancel()
         if was:
-            await self.send({"type": "voice_state", "listening": False, "loading": False})
+            await self.send(self._state())
 
     async def close(self) -> None:
         self.active = False
+        self.phase = "off"
         for t in list(self._tasks):
             t.cancel()
         if self._interim_task:
             self._interim_task.cancel()
+
+    async def wake_now(self, source: str = "manual") -> bool:
+        """Wake without the phrase (the "talk now" button)."""
+        if not self.active or self.mode != "wake":
+            return False
+        await self._wake(1.0, source=source, replay=False)
+        return True
+
+    async def _verify(self, audio: np.ndarray) -> bool:
+        """Second opinion from Whisper on the audio around the detection.
+
+        The detector alone also fires on near-misses ("Hey Travis", "a jar
+        of this"). Whisper runs only here, once per detection, so the
+        always-on cost stays with the small detector.
+        """
+        try:
+            text = await asyncio.to_thread(self.engines.stt.transcribe, audio, True)
+        except Exception:
+            log.exception("wake verification failed")
+            text = ""
+        if contains_wake_phrase(text, self._keywords):
+            return True
+        if self.active and self.phase == "awake":
+            # Drop the utterance in progress and anything already queued:
+            # it was never addressed to JARVIS.
+            self._discard_through = self._utterance
+            if self._interim_task:
+                self._interim_task.cancel()
+            self.segmenter.reset()
+            self._rest = np.zeros(0, dtype=np.float32)
+            self.phase = "armed"
+            await self.send({"type": "wake_rejected"})
+            await self.send(self._state(reason="not_confirmed"))
+        return False
+
+    # ---- audio in -------------------------------------------------------
 
     async def feed(self, data: bytes) -> None:
         if not self.active or not data:
             return
         if len(data) > MAX_AUDIO_MESSAGE or len(data) % 2:
             return  # malformed or oversized frame: ignore
-        samples = np.frombuffer(data, dtype="<i2").astype(np.float32) / 32768.0
+        pcm = np.frombuffer(data, dtype="<i2")
+        samples = pcm.astype(np.float32) / 32768.0
+        if self.mode == "manual":
+            await self._segment(samples)
+            return
+        self._clock += len(pcm)
+        if self.playing:
+            self._last_playing = self._clock
+            if self.self_wake_risk:
+                self._last_risky = self._clock
+        self._remember(samples)
+        scores = self._detector.process(pcm)
+        if scores:
+            self.last_score = max(scores)
+        for score in scores:
+            if self._should_wake(score):
+                await self._wake(score)
+                return          # the replay already covered this frame
+        if self.phase == "awake":
+            await self._segment(samples)
+            if self.active:
+                await self._maybe_rearm()
+
+    def _remember(self, samples: np.ndarray) -> None:
+        self._history.append(samples)
+        self._history_len += len(samples)
+        keep = int(WAKE_REPLAY_S * SAMPLE_RATE)
+        while self._history and self._history_len - len(self._history[0]) >= keep:
+            self._history_len -= len(self._history.pop(0))
+
+    def _should_wake(self, score: float) -> bool:
+        if self._clock < self._refractory_until:
+            return False
+        if self.phase == "awake" and not self.busy:
+            return False                 # already listening to the user
+        threshold = sensitivity_to_threshold(self.engines.prefs.wake_sensitivity)
+        tail = PLAYBACK_GUARD_TAIL_S * SAMPLE_RATE
+        if self._clock - self._last_risky < tail or (self.playing and self.self_wake_risk):
+            return False                 # JARVIS itself is saying the wake word
+        if self.playing or self._clock - self._last_playing < tail:
+            threshold += (1.0 - threshold) * 0.5   # echo of JARVIS's voice: be stricter
+        return score >= threshold
+
+    async def _wake(self, score: float, source: str = "voice", replay: bool = True) -> None:
+        self._refractory_until = self._clock + int(WAKE_REFRACTORY_S * SAMPLE_RATE)
+        self._detector.reset()
+        self.phase = "awake"
+        self._awake_until = self._clock + int(WAKE_LISTEN_S * SAMPLE_RATE)
+        self.segmenter.reset()
+        self.segmenter.strict = False
+        self._vad.reset()
+        self._rest = np.zeros(0, dtype=np.float32)
+        self._wake_utterance = self._utterance + 1
+        self._verify_task = None
+        if source == "voice":
+            replayed = np.concatenate(self._history) if self._history else np.zeros(0, np.float32)
+            self._verify_task = self._spawn(self._verify(replayed))
+        await self.send({"type": "wake", "model": self.engines.prefs.wake_model,
+                         "score": round(score, 3), "source": source})
+        await self.send(self._state())
+        if self.on_wake:
+            await self.on_wake(score, self._verify_task)
+        if replay and self._history:
+            # The request often follows the phrase without a pause: start the
+            # VAD from just before the detection so its first word isn't lost.
+            audio = np.concatenate(self._history)
+            await self._segment(audio)
+
+    async def _maybe_rearm(self) -> None:
+        followup = int(self.engines.prefs.followup_s * SAMPLE_RATE)
+        if self.busy:
+            # The request became a turn: from here on only the follow-up
+            # window (counted from the end of JARVIS's reply) matters.
+            self._awake_until = self._clock + followup
+            return
+        if self.segmenter.in_speech or self._pending_finals:
+            return
+        if self._clock >= self._awake_until:
+            self.phase = "armed"
+            self.segmenter.reset()
+            await self.send(self._state(reason="timeout"))
+
+    # ---- segmentation + transcription ----------------------------------
+
+    async def _segment(self, samples: np.ndarray) -> None:
+        if self.busy and not self.engines.prefs.interrupt_on_speech:
+            # Speech can't interrupt JARVIS: ignore it rather than queue it up.
+            if self.segmenter.in_speech:
+                self.segmenter.reset()
+            self._rest = np.zeros(0, dtype=np.float32)
+            return
         buf = np.concatenate([self._rest, samples]) if len(self._rest) else samples
         n = (len(buf) // FRAME) * FRAME
         self._rest = buf[n:].copy()
@@ -146,6 +392,7 @@ class Listener:
                     self._interim_task.cancel()
                 await self.send({"type": "vad", "event": "speech_end", "utterance": self._utterance,
                                  "reason": event.reason})
+                self._pending_finals += 1
                 self._spawn(self._final(self._utterance, event.audio))
             if not self.active:
                 return
@@ -165,26 +412,70 @@ class Listener:
         self._last_interim = now
         self._interim_task = self._spawn(self._interim(self._utterance, self.segmenter.utterance_audio()))
 
+    def _clean(self, utt: int, text: str) -> str:
+        # In wake mode the request may start with the phrase ("Hey JARVIS,
+        # what's ..."): the phrase is how the user addressed JARVIS, not part
+        # of what they asked.
+        if self.mode == "wake":
+            # The utterance right after a detection includes the replayed
+            # phrase (and possibly a few words before it); later ones only
+            # if the user repeats the phrase at the start.
+            return strip_wake_phrase(text, self._keywords, 8 if utt == self._wake_utterance else 1)
+        return text
+
     async def _interim(self, utt: int, audio: np.ndarray) -> None:
+        if utt == self._wake_utterance and self._verify_task is not None and not self._verify_task.done():
+            return          # nothing of a not-yet-confirmed wake is shown or sent
         try:
             text = await asyncio.to_thread(self.engines.stt.transcribe, audio, False)
         except Exception:
             return
-        if text and self.segmenter.in_speech and utt == self._utterance:
+        text = self._clean(utt, text)
+        if text and self.segmenter.in_speech and utt == self._utterance and utt > self._discard_through:
             await self.send({"type": "transcript", "utterance": utt, "text": text, "final": False})
 
     async def _final(self, utt: int, audio: np.ndarray) -> None:
         try:
-            text = await asyncio.to_thread(self.engines.stt.transcribe, audio, True)
-        except Exception as exc:
-            log.exception("transcription failed")
-            await self.send({"type": "voice_error", "component": "stt", "message": f"Transcription failed: {exc}"})
-            text = ""
-        if text and self.engines.prefs.retain_audio:
-            name = datetime.now().strftime("%Y%m%d-%H%M%S") + f"-{utt}.wav"
-            with contextlib.suppress(OSError):
-                await asyncio.to_thread(save_wav, self.recordings_dir / name, audio)
-        await self.send({"type": "transcript", "utterance": utt, "text": text, "final": True})
+            try:
+                text = await asyncio.to_thread(self.engines.stt.transcribe, audio, True)
+            except Exception as exc:
+                log.exception("transcription failed")
+                await self.send({"type": "voice_error", "component": "stt",
+                                 "message": f"Transcription failed: {exc}"})
+                text = ""
+            if utt == self._wake_utterance and self._verify_task is not None:
+                # Don't let a request out before the wake itself is confirmed.
+                with contextlib.suppress(Exception):
+                    await asyncio.shield(self._verify_task)
+            if utt <= self._discard_through:
+                await self.send({"type": "transcript", "utterance": utt, "text": "", "final": True,
+                                 "discarded": True})
+                return
+            raw = text
+            text = self._clean(utt, text)
+            if text and self.engines.prefs.retain_audio:
+                name = datetime.now().strftime("%Y%m%d-%H%M%S") + f"-{utt}.wav"
+                with contextlib.suppress(OSError):
+                    await asyncio.to_thread(save_wav, self.recordings_dir / name, audio)
+            if self.mode == "wake" and self.phase == "awake":
+                if text:
+                    # Give the transcript time to arrive back as a chat turn.
+                    self._awake_until = max(self._awake_until, self._clock + int(CHAT_GRACE_S * SAMPLE_RATE))
+                elif raw:
+                    # Only the wake phrase was heard ("Hey JARVIS" ... pause):
+                    # keep listening for the request.
+                    self._awake_until = self._clock + int(WAKE_LISTEN_S * SAMPLE_RATE)
+                    self._wake_utterance = self._utterance + 1
+            await self.send({"type": "transcript", "utterance": utt, "text": text, "final": True})
+        finally:
+            self._pending_finals = max(0, self._pending_finals - 1)
+
+
+def _wake_pattern(model_id: str) -> re.Pattern | None:
+    words = model_keywords(model_id) if model_id else []
+    if not words:
+        return None
+    return re.compile(r"\b" + r"\W+".join(re.escape(w) for w in words) + r"\b", re.IGNORECASE)
 
 
 class Speaker:
@@ -199,6 +490,8 @@ class Speaker:
         self._chunker: SentenceChunker | None = None
         self._worker: asyncio.Task | None = None
         self.fed_any = False
+        self._wake_re: re.Pattern | None = None
+        self.mentions_wake = False   # this reply says the wake word (self-trigger guard)
 
     @property
     def active(self) -> bool:
@@ -210,6 +503,8 @@ class Speaker:
         self._queue = asyncio.Queue()
         self._chunker = SentenceChunker()
         self.fed_any = False
+        self.mentions_wake = False
+        self._wake_re = _wake_pattern(self.engines.prefs.wake_model)
         self._worker = asyncio.create_task(self._run(self._speech_id, self._queue))
         return self._speech_id
 
@@ -218,16 +513,22 @@ class Speaker:
             return
         self.fed_any = True
         for sentence in self._chunker.feed(text):
-            self._queue.put_nowait(sentence)
+            self._enqueue(sentence)
 
     def finish(self) -> None:
         if self._queue is None or self._chunker is None:
             return
         for sentence in self._chunker.flush():
-            self._queue.put_nowait(sentence)
+            self._enqueue(sentence)
         self._queue.put_nowait(None)
         self._queue = None
         self._chunker = None
+
+    def _enqueue(self, sentence: str) -> None:
+        # "J.A.R.V.I.S." is still the wake word when spoken.
+        if self._wake_re is not None and self._wake_re.search(re.sub(r"(?<=\w)\.(?=\w)", "", sentence)):
+            self.mentions_wake = True
+        self._queue.put_nowait(sentence)
 
     async def say(self, text: str) -> int:
         speech_id = await self.begin()

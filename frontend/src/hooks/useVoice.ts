@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
-import type { ServerEvent, VoicePrefs, VoiceStatus } from "../lib/types";
+import type { ServerEvent, VoiceMode, VoicePhase, VoicePrefs, VoiceStatus } from "../lib/types";
 import { MicCapture, classifyMicError, listMicrophones } from "../lib/voice/MicCapture";
 import { SpeechPlayer } from "../lib/voice/SpeechPlayer";
 import type { LinkState } from "./useJarvisSocket";
 
 /**
- * off        mic released (default on every page load: never auto-enabled)
+ * off        mic released (default on every page load unless the user opted
+ *            in to "listen for the wake word when JARVIS opens")
  * requesting waiting for the browser permission prompt / device
  * loading    device open, backend loading speech models
  * listening  live: audio is streamed to the local backend
@@ -24,6 +25,13 @@ export const DEFAULT_PREFS: VoicePrefs = {
   speak_typed: false,
   end_silence_ms: 700,
   retain_audio: false,
+  activation: "wake_word",
+  wake_model: "hey_jarvis_v0.1",
+  wake_sensitivity: 0.5,
+  followup_s: 6,
+  wake_chime: true,
+  interrupt_on_speech: true,
+  wake_autostart: false,
 };
 
 interface Options {
@@ -44,10 +52,17 @@ export function useVoice({ link, send, sendBinary, onFinalTranscript }: Options)
   const [status, setStatus] = useState<VoiceStatus | null>(null);
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
   const [deviceLabel, setDeviceLabel] = useState("");
+  const [mode, setMode] = useState<VoiceMode>("manual");
+  const [phase, setPhaseRaw] = useState<VoicePhase>("off");
+  const [prefsLoaded, setPrefsLoaded] = useState(false);
+  const [needsGesture, setNeedsGesture] = useState(false);
 
   const micRef = useRef<MicCapture | null>(null);
   const playerRef = useRef<SpeechPlayer>(new SpeechPlayer());
   const micStateRef = useRef<MicState>("off");
+  const modeRef = useRef<VoiceMode>("manual");
+  const sessionCfg = useRef<{ mode: VoiceMode; model: string } | null>(null);
+  const autostarted = useRef(false);
   const prefsRef = useRef(prefs);
   prefsRef.current = prefs;
   const finalRef = useRef(onFinalTranscript);
@@ -58,6 +73,7 @@ export function useVoice({ link, send, sendBinary, onFinalTranscript }: Options)
   const setMicState = useCallback((s: MicState) => {
     micStateRef.current = s;
     setMicStateRaw(s);
+    if (s !== "listening") setPhaseRaw("off");
   }, []);
 
   // Player -> UI + backend (so it knows speech in the room may be JARVIS itself).
@@ -96,6 +112,7 @@ export function useVoice({ link, send, sendBinary, onFinalTranscript }: Options)
   const releaseMic = useCallback(async () => {
     const mic = micRef.current;
     micRef.current = null;
+    setNeedsGesture(false);
     setUserSpeaking(false);
     setPartial("");
     if (mic) await mic.stop();
@@ -107,7 +124,7 @@ export function useVoice({ link, send, sendBinary, onFinalTranscript }: Options)
     setMicState("off");
   }, [releaseMic, send, setMicState]);
 
-  const startMic = useCallback(async () => {
+  const startMic = useCallback(async (auto = false) => {
     if (micRef.current) return;
     setMicError(null);
     setNotice(null);
@@ -131,6 +148,17 @@ export function useVoice({ link, send, sendBinary, onFinalTranscript }: Options)
         return;
       }
       if (fellBack) setNotice("The saved microphone wasn't found; using the system default.");
+      if (auto && mic.suspended) {
+        // Opened on page load: the browser runs audio only after a click or
+        // key press. The mic is open (and shown as live) but hears nothing yet.
+        setNeedsGesture(true);
+        const go = () => {
+          void mic.resume().then((ok) => ok && setNeedsGesture(false));
+          void playerRef.current.unlock();
+        };
+        window.addEventListener("pointerdown", go, { once: true });
+        window.addEventListener("keydown", go, { once: true });
+      }
       setDeviceLabel(mic.deviceLabel);
       refreshDevices(); // labels become available once permission is granted
       if (send({ type: "voice_start", sample_rate: 16000 })) {
@@ -148,7 +176,7 @@ export function useVoice({ link, send, sendBinary, onFinalTranscript }: Options)
   }, [refreshDevices, releaseMic, send, sendBinary, setMicState]);
 
   const toggleMic = useCallback(() => {
-    if (micStateRef.current === "off" || micStateRef.current === "error") void startMic();
+    if (micStateRef.current === "off" || micStateRef.current === "error") void startMic(false);
     else void stopMic();
   }, [startMic, stopMic]);
 
@@ -173,7 +201,9 @@ export function useVoice({ link, send, sendBinary, onFinalTranscript }: Options)
     if (link !== "online") return;
     api.voiceSettings().then((p) => {
       setPrefs(p);
+      prefsRef.current = p;
       playerRef.current.setVolume(p.volume);
+      setPrefsLoaded(true);
     }).catch(() => {});
     api.voiceStatus().then(setStatus).catch(() => setStatus(null));
   }, [link]);
@@ -204,6 +234,21 @@ export function useVoice({ link, send, sendBinary, onFinalTranscript }: Options)
     }
   }, [releaseMic, send, startMic, updatePrefs]);
 
+  // Opt-in: start listening for the wake word as soon as JARVIS opens.
+  useEffect(() => {
+    if (!prefsLoaded || link !== "online" || autostarted.current) return;
+    autostarted.current = true;
+    const p = prefsRef.current;
+    if (p.activation === "wake_word" && p.wake_autostart && micStateRef.current === "off") void startMic(true);
+  }, [prefsLoaded, link, startMic]);
+
+  /** Wake-word mode: take a request now, without saying the phrase. */
+  const talkNow = useCallback(() => {
+    void playerRef.current.unlock();
+    if (micStateRef.current === "listening" && modeRef.current === "wake") send({ type: "wake_now" });
+    else if (micStateRef.current === "off" || micStateRef.current === "error") void startMic(false);
+  }, [send, startMic]);
+
   const stopSpeaking = useCallback(() => {
     playerRef.current.stop();
     send({ type: "tts_stop" });
@@ -219,10 +264,30 @@ export function useVoice({ link, send, sendBinary, onFinalTranscript }: Options)
     const player = playerRef.current;
     switch (e.type) {
       case "voice_state":
-        if (e.listening) setMicState("listening");
-        else if (e.loading) {
+        if (e.listening) {
+          setMicState("listening");
+          const m = e.mode ?? "manual";
+          modeRef.current = m;
+          setMode(m);
+          setPhaseRaw(e.phase ?? "listening");
+          sessionCfg.current = { mode: m, model: e.wake_model ?? "" };
+          if (e.phase === "armed") {
+            setPartial("");
+            setUserSpeaking(false);
+          }
+        } else if (e.loading) {
           if (micStateRef.current !== "off") setMicState("loading");
         }
+        return true;
+      case "wake":
+        setPhaseRaw("awake");
+        if (player.playing) player.stop(); // "Hey JARVIS" while it talks: stop at once
+        if (prefsRef.current.wake_chime) player.chime("wake");
+        return true;
+      case "wake_rejected":
+        setPartial("");
+        setUserSpeaking(false);
+        if (prefsRef.current.wake_chime) player.chime("sleep");
         return true;
       case "voice_error":
         if (e.component === "tts") {
@@ -260,14 +325,25 @@ export function useVoice({ link, send, sendBinary, onFinalTranscript }: Options)
       case "tts_stop":
         player.stop(e.speech_id);
         return true;
-      case "voice_settings":
+      case "voice_settings": {
         setPrefs(e.settings);
+        prefsRef.current = e.settings;
         player.setVolume(e.settings.volume);
+        // Activation or wake phrase changed while listening: restart the
+        // session (the mic stays open) so the new setting applies now.
+        const cfg = sessionCfg.current;
+        const wantMode: VoiceMode = e.settings.activation === "wake_word" ? "wake" : "manual";
+        if (micStateRef.current === "listening" && cfg &&
+            (cfg.mode !== wantMode || (wantMode === "wake" && cfg.model !== e.settings.wake_model))) {
+          send({ type: "voice_stop" });
+          if (send({ type: "voice_start", sample_rate: 16000 })) setMicState("loading");
+        }
         return true;
+      }
       default:
         return false;
     }
-  }, [releaseMic, setMicState]);
+  }, [releaseMic, send, setMicState]);
 
   const handleBinary = useCallback((buf: ArrayBuffer) => {
     if (buf.byteLength < 6) return;
@@ -287,6 +363,12 @@ export function useVoice({ link, send, sendBinary, onFinalTranscript }: Options)
 
   return {
     micState,
+    mode,
+    phase,
+    needsGesture,
+    wakeLabel:
+      status?.wake.models.find((m) => m.id === prefs.wake_model)?.label ?? status?.wake.active_label ?? "Hey JARVIS",
+    talkNow,
     micError,
     notice,
     dismissNotice: () => setNotice(null),

@@ -7,10 +7,13 @@ from fastapi.testclient import TestClient
 from jarvis.main import create_app
 from jarvis.voice.engines import VoiceEngines
 from tests.fakes import FakeClient
-from tests.voice_fakes import FakeSTT, FakeTTS, FakeVAD, frames, pcm
+from tests.voice_fakes import FakeSTT, FakeTTS, FakeVAD, frames, pcm, seed_prefs
 
 
 def make_client(settings, fake_llm, stt=None, tts=None):
+    # These are the Phase 2 (mic button / continuous listening) tests; the
+    # wake-word mode has its own suite.
+    seed_prefs(settings, activation="manual")
     engines = VoiceEngines(settings, stt=stt or FakeSTT(), tts=tts or FakeTTS(), vad_factory=FakeVAD)
     return TestClient(create_app(settings, llm_client=fake_llm, voice_engines=engines)), engines
 

@@ -42,7 +42,6 @@ class FakeSTT:
 
     def __init__(self, text="what time is it", available=True):
         self.text = text
-        self.detailed = []
         self.available = available
         self.loaded = False
         self.error = None
@@ -58,26 +57,6 @@ class FakeSTT:
         self.load()
         self.calls.append((len(audio), final))
         return self.text
-
-    # Spoken-confirmation decodes: scripted per call, else `text` with good confidence.
-    detailed: list = []
-    detailed_gate = None             # a threading.Event to hold a decode (close-while-transcribing tests)
-
-    def transcribe_detailed(self, audio, temperature=0.0):
-        from jarvis.voice.stt import Transcription
-
-        if self.detailed_gate is not None:
-            self.detailed_gate.wait(10)
-        self.calls.append((len(audio), f"detailed@{temperature}"))
-        if self.detailed:
-            item = self.detailed.pop(0)
-            if isinstance(item, str):
-                item = (item, -0.1, 0.02)
-            text, lp, ns = item
-        else:
-            text, lp, ns = self.text, -0.1, 0.02
-        return Transcription(text, [{"avg_logprob": lp, "no_speech_prob": ns, "compression_ratio": 1.0}]
-                             if text else [])
 
 
 class FakeTTS:

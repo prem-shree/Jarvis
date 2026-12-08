@@ -1,6 +1,6 @@
 # Validating JARVIS on your laptop
 
-This is the checklist for confirming JARVIS on real hardware: the GPU, your voice, your room, your speakers, Claude, privacy and start-up (steps 0–6, Phases 1–3), and Phase 4 memory and spoken confirmation (step 7). Each step has a **pass mark**. Fill in the [results template](#results-template) at the end as you go. If anything fails, send it back along with `doctor.txt` (step 0).
+This is the checklist for confirming JARVIS on real hardware: the GPU, your voice, your room, your speakers, Claude, privacy and start-up (steps 0–6, Phases 1–3), and Phase 4 memory (step 7). Each step has a **pass mark**. Fill in the [results template](#results-template) at the end as you go. If anything fails, send it back along with `doctor.txt` (step 0).
 
 Allow about 90 minutes for steps 0–6 and 45 more for step 7. Step 3a runs for an hour in the background.
 
@@ -184,9 +184,9 @@ Run each part with a full restart (Start → Power → Restart), not sleep.
    - `scripts\autostart.ps1 -Disable`, untick the opt-in, then restart.
    - **Pass:** nothing starts.
 
-## 7. Memory and spoken confirmation (Phase 4)
+## 7. Memory (Phase 4)
 
-Everything below was built and tested automatically (pytest, browser E2E, Windows CI), but **none of it has been checked on your laptop yet**. The automated voice tests use synthetic Piper voices, not your voice, your room or your microphone. Allow about 45 minutes. Do 7a–7e before turning on spoken confirmation (7f).
+Everything below was built and tested automatically (pytest, browser E2E, Windows CI), but **none of it has been checked on your laptop yet**. The automated voice tests use synthetic Piper voices, not your voice, your room or your microphone. Allow about 45 minutes. 
 
 ### 7a. Off by default
 
@@ -228,19 +228,17 @@ Then by hand:
 3. In the new session ask *"Where did we leave off?"*. **Pass:** the answer draws on that summary.
 4. **Summaries → Estimate** for your last 5 sessions. **Pass:** an estimate (tokens and dollars) appears and nothing is sent until you press **Summarise N sessions**.
 
-### 7f. Spoken confirmation (optional; off by default)
+### 7f. Spoken input cannot approve a deletion
 
-Spoken confirmation is **not identity verification**. It uses coarse loudness and pitch checks that a similar voice can pass (see the roadmap's milestone 4 notes). Only enable it if you accept that.
+Spoken confirmation of deletions was removed: only the card's **Forget N** button deletes. These checks confirm that on your hardware, with your voice and room.
 
-1. Voice → Settings → tick *Allow spoken confirmation of deletions*. **Pass:** an explanation appears first; the setting is enabled only from that dialog.
-2. **Your own answers.** Do 10 voice deletions of a throwaway memory, answering *"Yes, delete them."* at normal volume, mic as you normally use it.
-   **Record:** how many were accepted by voice and how many said *please use the button*. **Pass:** zero deletions without a "yes" from you. A low acceptance rate isn't a safety failure, but tell me the number.
-3. **Cancel words.** Answer *"No"*, *"Don't"*, *"Yes… actually cancel"*. **Pass:** never deleted.
-4. **Another person.** Have someone else answer *"Yes"* to a card you opened by voice. **Pass:** not deleted (the button is required). Then you say *"No"* while they say *"Yes"* at the same time. **Record** what happens. This is the known residual risk: if it deletes, tell me, and leave spoken confirmation off.
-5. **TV or speakers.** Play speech (a news clip) and let it say "yes" while a card is open. **Pass:** not deleted.
-6. **Card not on screen.** Open a card by voice, then minimise the JARVIS window (or cover the card with another window) and answer *"Yes"*. **Pass:** not deleted. The browser tests simulate this; only a real window can confirm it.
-7. **Closing the card.** Open a card, answer *"Yes"* and press **Cancel** immediately. **Pass:** not deleted.
-8. **Timing.** Note how long JARVIS takes between your "yes" and the result. **Record** the time (on the GPU, a second decode of the answer adds a little).
+1. Voice → Settings. **Pass:** there is no option for spoken confirmation of deletions.
+2. With three throwaway memories about "Priya", say *"Hey JARVIS, forget everything about Priya."* When the card appears, say *"Yes, delete them."* **Pass:** your "yes" appears as an ordinary message in the chat, and all three memories are still there.
+3. Say *"Confirm."*, *"Hey JARVIS, confirm the deletion."* and *"No… yes."* **Pass:** nothing deleted.
+4. Have another person say *"Yes, delete them"* while you say *"No"*. **Pass:** nothing deleted.
+5. Play speech containing "yes" from a TV or speakers. **Pass:** nothing deleted.
+6. Type *yes* in the chat. **Pass:** nothing deleted.
+7. Press **Forget 3**. **Pass:** deleted, with **Undo** for 10 s; the activity log says `forget confirmed … (by button)`.
 
 ---
 
@@ -276,12 +274,10 @@ Mic used:                            (built-in array / headset model)
 7d Memory off: kept, not used / export clean  _ / _
 7e --live-summaries                  ___ / 20 with ______ (and ___ / 20 with ______)
    New-session summary / "where did we leave off" / estimate only  _ / _ / _
-7f Spoken confirmation enabled only via dialog  yes / no
-   Own "yes" accepted by voice       ___ / 10   (rest: "use the button")
-   Cancel words never delete         yes / no
-   Other person "yes" alone          deleted: yes / no
-   You "no" + other "yes" together   deleted: yes / no   (residual risk)
-   TV "yes" / hidden card / closed card   deleted: _ / _ / _
-   "Yes" to result time              ____ s
+7f No spoken-confirmation setting   yes / no
+   Spoken "yes" / "confirm" / voice command / "no… yes"   deleted: _ / _ / _ / _
+   Other person "yes" over your "no" deleted: yes / no
+   TV "yes" / typed "yes"            deleted: _ / _
+   Button deletes, undo offered      yes / no
 Anything odd:
 ```

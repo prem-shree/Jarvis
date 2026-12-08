@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import threading
-from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
@@ -21,13 +20,6 @@ _HALLUCINATIONS = {
 
 class STTUnavailable(RuntimeError):
     """The speech model can't be used; the message is safe to show."""
-
-
-@dataclass
-class Transcription:
-    """A transcript with Whisper's own confidence figures, per segment."""
-    text: str
-    segments: list[dict[str, float]] = field(default_factory=list)   # avg_logprob, no_speech_prob, compression_ratio
 
 
 class SpeechToText:
@@ -119,34 +111,6 @@ class SpeechToText:
                 "Install cuBLAS with: pip install -r backend/requirements-gpu.txt")
         log.warning(note)
         return "cpu", compute("cpu"), note
-
-    def transcribe_detailed(self, audio: np.ndarray, temperature: float = 0.0) -> Transcription:
-        """Transcribe with confidence figures (blocking).
-
-        temperature 0 decodes with beam search (beam 5). Above 0, faster-whisper
-        samples instead (it uses beam search only at temperature 0), keeping the
-        best of 5 candidates: that is the independent second decode used to
-        check a spoken confirmation. Nothing is filtered out here.
-        """
-        if len(audio) < 16_000 * 0.25:
-            return Transcription("")
-        self.load()
-        with self._run_lock:
-            segments, _info = self._model.transcribe(
-                audio.astype(np.float32, copy=False),
-                language=self.language,
-                beam_size=5,
-                best_of=5,
-                temperature=temperature,
-                vad_filter=False,
-                condition_on_previous_text=False,
-                without_timestamps=True,
-            )
-            segs = list(segments)
-        return Transcription(
-            " ".join(s.text.strip() for s in segs).strip(),
-            [{"avg_logprob": float(s.avg_logprob), "no_speech_prob": float(s.no_speech_prob),
-              "compression_ratio": float(s.compression_ratio)} for s in segs])
 
     def transcribe(self, audio: np.ndarray, final: bool = True) -> str:
         """Transcribe 16 kHz mono float32 audio (blocking)."""

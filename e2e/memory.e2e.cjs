@@ -72,7 +72,7 @@ async function api(pathname, method = "GET", body) {
 }
 
 const memories = async (status) => (await api(`api/memory?limit=1000${status ? `&status=${status}` : ""}`)).items;
-const activity = async () => (await api("api/activity?limit=300")).map((a) => `${a.action}|${a.detail}`);
+const activity = async () => (await api("api/activity?limit=1000")).map((a) => `${a.action}|${a.detail}`);
 
 async function wipe() {
   const r = await api("api/memory/forget", "POST", { all: true });
@@ -111,7 +111,7 @@ function assert(cond, msg) {
 }
 
 (async () => {
-  const clips = ["question.wav", "mem_remember.wav", "mem_yes.wav", "mem_hedge.wav"];
+  const clips = ["question.wav", "mem_remember.wav", "mem_yes.wav", "mem_many_yes.wav", "mem_overlap.wav"];
   if (!clips.every((c) => fs.existsSync(path.join(CACHE, c)))) {
     await new Promise((res, rej) =>
       spawn(PY, [path.join(__dirname, "server.py"), "--db", DB, "--make-audio", CACHE], { cwd: path.join(ROOT, "backend"), stdio: "inherit" })
@@ -297,85 +297,99 @@ function assert(cond, msg) {
     }
   };
 
-  await scenario("spoken confirmation is off by default: a spoken 'yes' changes nothing; the button works", async () => {
+  // Spoken confirmation of deletions was removed: only the card's button approves.
+  const confirmations = async () => (await activity()).filter((a) => a.startsWith("forget confirmed")).length;
+  const onlyTheButton = async (page, heardRe, before) => {
+    await page.waitForSelector(".forget-card", { timeout: 30000 });
+    await page.waitForSelector(`.msg--user >> text=${heardRe}`, { timeout: 60000 });   // an ordinary message
+    await lastReplyDone(page, 2);
+    assert((await memories()).length === 3, "nothing may be deleted by voice");
+    assert(!(await page.$(".undo-bar")), "no deletion, so no undo");
+    assert((await confirmations()) === before, "no confirmation logged");
+  };
+
+  await scenario("a spoken 'yes' after a spoken forget changes nothing; only the button deletes", async () => {
     await garden();
-    assert((await api("api/memory/settings")).voice_confirm_deletions === false, "must be off by default");
-    const { browser, page } = await launch({ wav: "mem_yes.wav" });
+    const before = await confirmations();
+    const { browser, page, errors } = await launch({ wav: "mem_yes.wav" });
+    await page.click("button.mic");
+    await page.waitForSelector(".forget-card >> text=Saying or typing", { timeout: 30000 });
+    await onlyTheButton(page, "/yes/i", before);
+    await page.screenshot({ path: path.join(SHOTS, "memory-forget-card.png") });
+    await page.click(".forget-card button >> text=Forget 3");
+    await waitFor(async () => (await memories()).length === 0, 5000, "button deletes");
+    await page.waitForSelector(".undo-bar");
+    assert((await confirmations()) === before + 1, "exactly one confirmation");
+    assert((await activity()).find((a) => a.startsWith("forget confirmed")).includes("by button"), "logged by button");
+    assert(!errors.length, errors.join("\n"));
+    await browser.close();
+  });
+
+  await scenario("several spoken approvals and a voice command in a row change nothing", async () => {
+    await garden();
+    const before = await confirmations();
+    const { browser, page } = await launch({ wav: "mem_many_yes.wav" });
     await page.click("button.mic");
     await page.waitForSelector(".forget-card", { timeout: 30000 });
-    await page.waitForSelector('.msg--user >> text=/yes/i', { timeout: 40000 });     // an ordinary message
-    assert(!(await page.$(".forget-card__listening")), "no voice window when off");
+    await page.waitForSelector(".msg--user >> text=/confirm the deletion/i", { timeout: 90000 });
+    await lastReplyDone(page, 4);
     assert((await memories()).length === 3, "nothing deleted by voice");
+    assert((await confirmations()) === before, "no confirmation logged");
     await page.click(".forget-card button >> text=Forget 3");
     await waitFor(async () => (await memories()).length === 0, 5000, "button deletes");
     await browser.close();
   });
 
-  await scenario("enabled only through the dialog; a clear 'yes' after the question deletes (logged by voice)", async () => {
+  await scenario("'No' with another voice's 'Yes, delete them' on top changes nothing", async () => {
     await garden();
-    const { browser, page } = await launch({ wav: "mem_yes.wav" });
+    const before = await confirmations();
+    const { browser, page } = await launch({ wav: "mem_overlap.wav" });
+    await page.click("button.mic");
+    await page.waitForSelector(".forget-card", { timeout: 30000 });
+    await page.waitForSelector(".msg--user >> nth=1", { timeout: 60000 });            // whatever Whisper heard
+    await lastReplyDone(page, 2);
+    assert((await memories()).length === 3, "nothing deleted by overlapping speech");
+    assert((await confirmations()) === before, "no confirmation logged");
+    await browser.close();
+  });
+
+  await scenario("a typed 'yes' in the chat changes nothing; Voice settings offer no spoken confirmation", async () => {
+    await garden();
+    const { browser, page, errors } = await launch();
+    await typeChat(page, "Forget everything about my garden");
+    await page.waitForSelector(".forget-card");
+    await lastReplyDone(page, 1);
+    let n = 1;
+    for (const said of ["yes", "Yes, delete them", "confirm"]) {
+      await typeChat(page, said);
+      await lastReplyDone(page, ++n);
+    }
+    assert((await memories()).length === 3, "nothing deleted by typing in the chat");
     await page.click('button[aria-label="Voice settings"]');
-    await page.click('input[aria-label="Allow spoken confirmation of deletions"]');
-    await page.waitForSelector(".explain-dialog >> text=not identity verification");
-    await page.click(".explain-dialog >> text=Keep button only");
-    assert((await api("api/memory/settings")).voice_confirm_deletions === false, "Keep button only must leave it off");
-    await page.click('input[aria-label="Allow spoken confirmation of deletions"]');
-    await page.click(".explain-dialog >> text=Enable");
-    await waitFor(async () => (await api("api/memory/settings")).voice_confirm_deletions === true, 5000, "enabled");
+    await page.waitForSelector("#vs-title");
+    assert(!(await page.$("text=/spoken confirmation/i")), "the setting must be gone");
     await page.keyboard.press("Escape");
-    await page.click("button.mic");
-    await page.waitForSelector(".forget-card__listening", { timeout: 40000 });
-    await page.screenshot({ path: path.join(SHOTS, "memory-voice-listening.png") });
-    await page.waitForSelector(".undo-bar", { timeout: 40000 });
-    await waitFor(async () => (await memories()).length === 0, 5000, "deleted by voice");
-    assert((await activity()).some((a) => a.startsWith("forget confirmed") && a.includes("by voice, confidence")), "log should say by voice");
+    assert(!("voice_confirm_deletions" in (await api("api/memory/settings"))), "no such setting");
+    assert(!errors.length, errors.join("\n"));
     await browser.close();
   });
 
-  await scenario("a hedged answer needs the button, with no retry; the button still works", async () => {
-    await garden();
-    const { browser, page } = await launch({ wav: "mem_hedge.wav" });
-    await page.click("button.mic");
-    await page.waitForSelector(".forget-card__listening", { timeout: 40000 });
-    await page.waitForSelector(".mem-note--answer >> text=Please use the Confirm or Cancel button", { timeout: 40000 });
-    assert(!(await page.$(".forget-card__listening")), "window must close for good");
-    assert((await memories()).length === 3, "nothing deleted");
-    await page.click(".forget-card button >> text=Forget 3");
-    await waitFor(async () => (await memories()).length === 0, 5000, "button deletes");
-    await browser.close();
-  });
-
-  await scenario("a card that isn't on screen can't be answered by voice", async () => {
+  await scenario("closing the card: a later spoken 'yes' and a stale confirm delete nothing", async () => {
     await garden();
     const { browser, page } = await launch({ wav: "mem_yes.wav" });
     await page.click("button.mic");
     await page.waitForSelector(".forget-card", { timeout: 30000 });
-    // The tab goes to the background (as when you switch windows).
-    await page.evaluate(() => {
-      Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
-      document.dispatchEvent(new Event("visibilitychange"));
-    });
-    await page.waitForTimeout(25000);              // the spoken "yes" arrives meanwhile
-    assert((await memories()).length === 3, "nothing deleted while hidden");
-    assert(!(await page.$(".undo-bar")), "no deletion");
-    await browser.close();
-  });
-
-  await scenario("closing the card while listening: the later 'yes' deletes nothing", async () => {
-    await garden();
-    const { browser, page } = await launch({ wav: "mem_yes.wav" });
-    await page.click("button.mic");
-    await page.waitForSelector(".forget-card__listening", { timeout: 40000 });
+    const id = await page.getAttribute(".forget-card", "data-request");
     await page.click('.forget-card button[aria-label="Close (nothing is deleted)"]');
-    await page.waitForTimeout(15000);
+    await page.waitForSelector(".msg--user >> text=/yes/i", { timeout: 60000 });
     assert((await memories()).length === 3, "nothing deleted after closing");
-    const r = await fetch(URL + "api/memory/forget/" + (await page.getAttribute(".forget-card", "data-request")) + "/confirm", { method: "POST" });
+    const r = await fetch(URL + "api/memory/forget/" + id + "/confirm", { method: "POST" });
     assert(r.status === 409, "a stale confirm must be refused");
+    assert((await memories()).length === 3, "still nothing deleted");
     await browser.close();
   });
 
   await scenario("summaries: earlier sessions only on request, after an estimate", async () => {
-    await api("api/memory/settings", "PUT", { voice_confirm_deletions: false });
     const { browser, page } = await launch();
     await typeChat(page, "Tell me a joke about otters");
     await lastReplyDone(page, 1);
@@ -396,7 +410,6 @@ function assert(cond, msg) {
     await browser.close();
   });
 
-  await api("api/memory/settings", "PUT", { voice_confirm_deletions: false });
   await stopServer();
   const failed = results.filter((r) => r[1] !== "PASS");
   console.log(`\n${results.length - failed.length}/${results.length} memory E2E scenarios passed`);

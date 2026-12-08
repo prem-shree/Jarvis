@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 
 from jarvis.memory.forget import ForgetInvalid
 from jarvis.memory.prefs import MemoryPrefs, MemoryPrefsPatch
-from jarvis.memory.service import MemoryService, PrefsRefused
+from jarvis.memory.service import MemoryService
 from jarvis.memory.store import KINDS, MemoryRefused, NotFound
 
 router = APIRouter(prefix="/api/memory")
@@ -165,7 +165,7 @@ async def forget(body: ForgetBody, request: Request) -> dict:
 async def confirm_forget(request_id: str, request: Request, body: ConfirmBody | None = None) -> dict:
     m = svc(request)
     try:
-        return await m.forget.confirm(request_id, via="button", typed=body.typed if body else None)
+        return await m.forget.confirm(request_id, typed=body.typed if body else None)
     except ForgetInvalid as exc:
         raise HTTPException(409, {"code": "forget_invalid", "reason": exc.reason, "message": str(exc)}) from exc
 
@@ -263,10 +263,7 @@ async def get_prefs(request: Request) -> MemoryPrefs:
 
 @router.put("/settings")
 async def put_prefs(patch: MemoryPrefsPatch, request: Request) -> MemoryPrefs:
-    try:
-        return await svc(request).update_prefs(patch)
-    except PrefsRefused as exc:
-        raise HTTPException(403, str(exc)) from exc
+    return await svc(request).update_prefs(patch)
 
 
 @router.get("/kinds")

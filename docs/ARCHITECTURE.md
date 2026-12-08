@@ -218,8 +218,8 @@ The full design, with every rule and its reasons, is [PHASE4_ARCHITECTURE.md](PH
                   │                     never from the model's claims (its user_asked alone never saves)
                   │                  ├─ saved now (you said "remember") · pending suggestion (inferred)
                   │                  └─ forget → forget.py ForgetRequest → card (memory_forget_request)
-                  │                               └─ deleted only by: Confirm button (REST) · a typed answer
-                  │                                  or a spoken one (answers.py + voice_confirm.py, fixed rules)
+                  │                               └─ deleted only by the card's Confirm button (REST);
+                  │                                  spoken: a count only (card_prompt.py), never a question
                   └─▶ after the reply: summariser.after_turn (fold / queue a session digest)
 ```
 
@@ -232,12 +232,11 @@ The full design, with every rule and its reasons, is [PHASE4_ARCHITECTURE.md](PH
 | `memory/forget.py` | Forget requests: preview of every match (and summaries that would be rewritten), expiry, closing, confirm with a stale-list check, 10 s undo |
 | `memory/context.py` | Per-turn retrieval: only memories and digests that match a specific term of your message; sensitive ones only when you name their subject; escaped as data |
 | `memory/summariser.py` | Rolling summaries (fold at 40 messages), session digests (idle or new session), backfill on request, scrub after a forget; schema-validated output from `JARVIS_SUMMARY_MODEL` |
-| `memory/voice_confirm.py` | Spoken-confirmation safeguards (off by default): answer parsing where any cancel word rules out approval, and the confidence, quiet-room, loudness and pitch checks |
-| `api/answers.py` | The one window per card for a typed or spoken answer; runs the checks above; never consults Claude |
+| `memory/card_prompt.py` | The fixed line JARVIS speaks when a spoken request opens a deletion card: counts only, and that nothing is deleted unless you press Forget on screen |
 | `api/memory.py` | REST: list, search, add, edit, revisions, discard, forget / confirm / cancel, undo, summaries, backfill, settings, export |
 | `memory/live_check.py` | `doctor --live-memory`: a real round trip on a throwaway database |
 
-**Invariants the tests hold:** memory off means the Phase 3 request byte for byte; nothing is deleted without a confirmation the model cannot produce; cancellation, ambiguity, a stale list or an expired or closed card never approves; memory text is always data inside escaped tags; summaries are never written while a forget card is open.
+**Invariants the tests hold:** memory off means the Phase 3 request byte for byte; nothing is deleted without the card's button, which neither the model nor anything spoken or typed in the chat can press; cancellation, ambiguity, a stale list or an expired or closed card never approves; memory text is always data inside escaped tags; summaries are never written while a forget card is open.
 
 ## WebSocket protocol
 
@@ -273,10 +272,9 @@ The full design, with every rule and its reasons, is [PHASE4_ARCHITECTURE.md](PH
 | ← | `tts_start` / `tts_end` / `tts_stop` | `speech_id`; `tts_start` also carries `sample_rate` and `voice` |
 | ← | *binary* | `uint32` speech_id, then int16 PCM at `tts_start.sample_rate` |
 | ← | `voice_settings` | the new settings, broadcast to every connected UI after a change |
-| → | `forget_card_visible` | `request_id`, `visible`: whether the card is really on screen (needed for a typed or spoken answer) |
 | ← | `memory_saved` / `memory_updated` / `memory_proposed` | the memory (a suggestion is `pending`); with `undo_id` when undoable |
 | ← | `memory_forget_request` | the card: `request_id`, every memory listed, summaries to rewrite, expiry |
-| ← | `memory_forget_voice` / `memory_forget_answer` / `memory_forget_closed` | the voice window's state / the result of an answer / the card closed (with why) |
+| ← | `memory_forget_closed` | the card closed (confirmed, cancelled, expired, …) |
 | ← | `memory_undo`, `memory_notice`, `memory_changed`, `memory_settings` | undo offers, chat-only notices, store changes and settings, for every connected UI |
 
 ## Security model
@@ -296,7 +294,7 @@ The full design, with every rule and its reasons, is [PHASE4_ARCHITECTURE.md](PH
 | Claude saving or deleting memories on its own | The Gatekeeper decides every tool call from your words. A deletion needs a confirmation through a path the model can't reach (the button's REST call, or an answer judged by fixed rules). |
 | Instructions hidden in memories or summaries | Stored text is passed as escaped data inside tags, with a standing rule that it is never instructions. |
 | Credentials in memory | Refused on every write by the credential filter; redacted from summaries. |
-| A wrong spoken "yes" | Off by default; enabled only through an explanation that it is not identity verification. One voice window per card, never retried; any cancel word or uncertainty requires the button. Residual risk: a similar voice can pass the pitch check (PHASE4_ROADMAP.md). |
+| A wrong spoken "yes" (a bystander, TV, two people at once) | Nothing spoken or typed in the chat can approve a deletion: only the card's button (a REST call). Spoken confirmation was removed (PHASE4_ARCHITECTURE.md, revision 5). Regression tests cover fakes, the real speech models and the browser. |
 | Tampered model downloads | Wake-word models are pinned by SHA-256 in `download_models.py`. Whisper and Piper come from their official Hugging Face repositories. |
 
 ### Phase 5 confirmation gate (planned design)
@@ -325,7 +323,7 @@ Tools will declare a risk level: `read`, `safe-write` or `sensitive`. A sensitiv
 1. **AI chatbot + HUD** (done): streaming chat, sessions, activity log, interruption.
 2. **Voice** (done): local VAD, STT and TTS, continuous listening, barge-in, a live transcript, voice settings, and privacy controls.
 3. **Wake word** (done): offline "Hey JARVIS" with Whisper confirmation, self-trigger guard, follow-up window, Talk now, configurable phrase, sensitivity and activation, plus automatic NVIDIA GPU use for Whisper.
-4. **Persistent memory** (implemented; awaiting hardware validation): off by default; explicit saves, pending suggestions, relevance-only retrieval, confirmed forget with undo, a Memory panel, session summaries with a configurable model, and optional spoken confirmation. Plus hardening: Whisper preload, `small.en` on GPU, earlier speech, Windows CI.
+4. **Persistent memory** (implemented; awaiting hardware validation): off by default; explicit saves, pending suggestions, relevance-only retrieval, button-confirmed forget with undo, a Memory panel, and session summaries with a configurable model. Plus hardening: Whisper preload, `small.en` on GPU, earlier speech, Windows CI.
 5. **Computer control:** a tool-use agent loop (manual loop, so every call can be gated) over allow-listed tools, behind the confirmation gate.
 6. **Internet:** Claude server-side web search and web fetch tools, with citations shown in the UI.
 7. **System monitor:** a sampler task publishes metrics on the event bus, and the Telemetry panel gets live charts.

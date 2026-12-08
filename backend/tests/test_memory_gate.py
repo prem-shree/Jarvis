@@ -205,9 +205,8 @@ def test_forget_opens_a_card_and_deletes_nothing_until_confirmed(client, fake_cl
         req = card["request"]
         assert len(req["memories"]) == 3 and req["conversations_deleted"] is False
         assert len(memories(client)) == 3                                   # nothing deleted yet
-        # A typed "yes" counts only under the answer rules (the card reported
-        # visible on screen, among others: test_forget_answers.py). Here the
-        # card was never reported visible, so it is an ordinary message.
+        # A typed "yes" is an ordinary message: only the Confirm button approves
+        # (test_deletion_button_only.py).
         fake_client.script("Please use the button.")
         chat(ws, "yes", by_type(seen, "conversation")[0]["conversation"]["id"])
         assert len(memories(client)) == 3

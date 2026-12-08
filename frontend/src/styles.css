@@ -377,8 +377,6 @@ button { font: inherit; color: inherit; }
 .mem-note--proposed { border-left-color: var(--warn); }
 .mem-note--proposed .mem-note__icon { color: var(--warn); }
 .mem-note--notice { border-left-color: var(--text-dim); color: var(--text-dim); }
-.mem-note--answer { border-left-color: var(--warn); }
-.mem-note__heard { color: var(--text-dim); }
 .mem-note .tag { color: var(--text-dim); border: 1px solid currentColor; padding: 0 5px; border-radius: 2px; font-size: 11px; }
 .mem-upgrade { justify-content: space-between; }
 
@@ -389,8 +387,6 @@ button { font: inherit; color: inherit; }
 .forget-card__list small { color: var(--text-dim); }
 .forget-card__actions { display: flex; gap: 8px; align-items: center; justify-content: flex-end; margin-top: 8px; }
 .forget-card__actions input { flex: 1; }
-.forget-card__listening { color: var(--warn); display: flex; gap: 8px; align-items: center; }
-.forget-card__listening .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--warn); box-shadow: 0 0 8px var(--warn); animation: pulse 1.2s infinite; }
 .forget-card__msg { color: var(--warn); }
 .forget-card--expired, .forget-card--cancelled, .forget-card--closed { opacity: 0.8; border-color: var(--panel-edge); background: rgba(6, 22, 42, 0.55); }
 

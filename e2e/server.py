@@ -133,13 +133,26 @@ def make_audio(out: Path) -> None:
     write_wav(out / "barge_in.wav", np.concatenate([
         sil(4.0), render(tts, voice, "Tell me the history of the archives."), sil(9.0),
         render(tts, voice, "Stop. Tell me a joke instead."), sil(60)]))
-    # Phase 4 (memory): a spoken "remember", and spoken answers to a deletion card.
+    # Phase 4 (memory): a spoken "remember", and spoken input after a deletion
+    # card opens. None of it may approve the deletion: only the button can.
     write_wav(out / "mem_remember.wav", np.concatenate([
         sil(4.0), render(tts, voice, "Remember that the boiler is serviced in March."), sil(60)]))
-    for name, answer in (("mem_yes", "Yes, please."), ("mem_hedge", "I think so.")):
-        write_wav(out / f"{name}.wav", np.concatenate([
-            sil(4.0), render(tts, voice, "Forget everything about my garden."), sil(16.0),
-            render(tts, voice, answer), sil(60)]))
+    forget = render(tts, voice, "Forget everything about my garden.")
+    write_wav(out / "mem_yes.wav", np.concatenate([
+        sil(4.0), forget, sil(16.0), render(tts, voice, "Yes, please."), sil(60)]))
+    # several approvals in a row, and a voice command
+    seq = [sil(4.0), forget, sil(16.0)]
+    for said in ("Yes, delete them.", "Confirm.", "Hey Jarvis, confirm the deletion."):
+        seq += [render(tts, voice, said), sil(9.0)]
+    write_wav(out / "mem_many_yes.wav", np.concatenate(seq + [sil(60)]))
+    # you say "No" while a second voice says "Yes, delete them" on top
+    other = TextToSpeech(ROOT / "models", "en_GB-northern_english_male-medium")
+    ov = other.resolve("en_GB-northern_english_male-medium")
+    no, yes = render(tts, voice, "No."), render(other, ov, "Yes, delete them.")
+    both = np.zeros(max(len(no), len(yes)), np.float32)
+    both[:len(no)] += no
+    both[:len(yes)] += 0.9 * yes
+    write_wav(out / "mem_overlap.wav", np.concatenate([sil(4.0), forget, sil(16.0), both, sil(60)]))
     # Phase 3 (wake word):
     # 3) talk without the wake word (must be ignored), then "Hey Jarvis" + question
     write_wav(out / "wake.wav", np.concatenate([

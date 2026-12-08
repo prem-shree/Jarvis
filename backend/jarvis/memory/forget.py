@@ -4,7 +4,7 @@ Flow: ``create`` resolves exactly what would be affected and returns a preview
 (nothing is deleted). ``confirm`` re-checks the list and deletes; the deleted
 rows stay in RAM only for 10 seconds so ``undo`` can restore them. ``cancel``
 (and closing the card in any way) invalidates the request for good: a later
-confirmation of the same id is refused (section 4.5f).
+confirmation of the same id is refused (section 4.5c).
 
 There is deliberately no other way to delete memories.
 """
@@ -48,16 +48,14 @@ class ForgetRequest:
     ids: list[int] | None
     everything: bool
     origin: str                     # panel | chat
-    session_id: str | None          # the connection that opened it (voice answers are bound to it)
+    session_id: str | None          # the connection that opened it (its card closes if that connection drops)
     conversation_id: str | None
-    subject_named: str | None       # what the user said aloud/typed, for the spoken summary
+    subject_named: str | None       # what the user said aloud/typed, for the spoken count
     preview: dict[str, Any]
     created: float
     expires: float
     state: str = "open"             # open | confirmed | cancelled | expired
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
-    voice: Any = None               # AnswerWindow for a spoken answer (at most one, ever)
-    typed: Any = None               # AnswerWindow for a typed answer (at most one, ever)
 
     @property
     def item_count(self) -> int:
@@ -135,10 +133,13 @@ class ForgetManager:
         return req
 
     # ---------------------------------------------------------------- confirm
-    async def confirm(self, request_id: str, *, via: str = "button", typed: str | None = None,
-                      confidence: float | None = None, session_id: str | None = None,
-                      window: Any = None) -> dict[str, Any]:
-        """Execute a confirmed deletion.
+    async def confirm(self, request_id: str, *, typed: str | None = None) -> dict[str, Any]:
+        """Execute a deletion confirmed with the on-screen Confirm button.
+
+        This is the only way to approve a deletion: the REST call the button
+        makes. Nothing spoken, no chat message and no model output reaches it.
+        ``typed`` is what was typed into the card's own field (FORGET, for
+        "forget everything").
 
         Returns {"status": "deleted", ...} or {"status": "changed", "request": ...}
         when the affected list changed since the preview (the new list must be
@@ -153,15 +154,6 @@ class ForgetManager:
             if self.clock() >= req.expires:
                 await self._close(req, "expired")
                 raise ForgetInvalid("expired", "This confirmation expired. Nothing was deleted; ask again.")
-            if via in ("voice", "typed") and (session_id is None or session_id != req.session_id):
-                raise ForgetInvalid("session", "An answer only counts on the screen that asked.")
-            if via in ("voice", "typed"):
-                # The answer must come through this request's own, still-live window.
-                slot = req.voice if via == "voice" else req.typed
-                if window is None or slot is not window or window.state != "answering":
-                    raise ForgetInvalid("window", "That answer no longer counts. Nothing was deleted.")
-                if req.everything:
-                    raise ForgetInvalid("typed", f"Type {TYPED_CONFIRMATION} to confirm deleting everything.")
             if req.everything and (typed or "").strip() != TYPED_CONFIRMATION:
                 raise ForgetInvalid("typed", f"Type {TYPED_CONFIRMATION} to confirm deleting everything.")
             fresh = await self.store.resolve(ids=req.ids, about=req.about, everything=req.everything)
@@ -189,14 +181,9 @@ class ForgetManager:
             await self.store.delete_snapshot(snap, replacements, vacuum=req.everything)
             req.state = "confirmed"
             self.requests.pop(req.id, None)
-            for w in (req.voice, req.typed):
-                if w is not None:
-                    w.close("confirmed")
 
             n = len(mem_ids)
-            how = {"button": "by button", "typed": "by typing"}.get(via, via)
-            if via == "voice":
-                how = f"by voice, confidence {confidence:.2f}" if confidence is not None else "by voice"
+            how = "by button"
             await self.record("memory", "forget confirmed",
                               f"{n} item{'s' if n != 1 else ''}, {len(sum_ids)} summar{'ies' if len(sum_ids) != 1 else 'y'} ({how})")
             undo_id = None
@@ -231,15 +218,11 @@ class ForgetManager:
         return n
 
     async def _close(self, req: ForgetRequest, reason: str) -> None:
-        """Invalidate a request (caller holds its lock): its id, preview and any
-        voice window are discarded together."""
+        """Invalidate a request (caller holds its lock): its id and preview are
+        discarded together."""
         req.state = "expired" if reason == "expired" else "cancelled"
         self.requests.pop(req.id, None)
-        for w in (req.voice, req.typed):
-            if w is not None:
-                w.close("card_closed")
-        label = {"expired": "expired", "voice": "by voice", "by voice": "by voice",
-                 "by typing": "by typing"}.get(reason, "closed")
+        label = "expired" if reason == "expired" else "closed"
         if reason != "empty":
             await self.record("memory", "forget cancelled", f"({label})")
         self.publish({"type": "memory_forget_closed", "request_id": req.id, "reason": reason})

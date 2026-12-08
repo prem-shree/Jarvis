@@ -1,15 +1,6 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useState } from "react";
 import type { ForgetCardState, MemoryApi } from "../hooks/useMemory";
 import type { ForgetPreviewItem } from "../lib/types";
-
-const VOICE_CLOSED: Record<string, string> = {
-  timeout: "No answer heard in time.",
-  card_hidden: "The list wasn't on screen.",
-  prompt_interrupted: "The question was interrupted.",
-  different_request: "That was a different request.",
-  other_input: "Something else was said or typed first.",
-  disabled: "Spoken confirmation was turned off.",
-};
 
 function when(iso: string) {
   const d = new Date(iso);
@@ -29,50 +20,23 @@ function Item({ m }: { m: ForgetPreviewItem }) {
 }
 
 /**
- * A deletion confirmation card. Confirm (primary) and Cancel are always
- * there while it is open, whatever happens by voice. It reports whether it
- * is really on screen: a spoken answer only counts while it is visible.
+ * A deletion confirmation card. Its Confirm button (primary) is the only way
+ * to approve a deletion: nothing spoken or typed in the chat can. Confirm and
+ * Cancel are always there while it is open.
  */
 export function ForgetCard({ card, memory, where }: { card: ForgetCardState; memory: MemoryApi; where: string }) {
   const p = card.preview;
-  const ref = useRef<HTMLDivElement>(null);
-  const instance = `${where}-${useId()}`;
   const [typed, setTyped] = useState("");
   const open = card.status === "open" || card.status === "working";
   const n = p.memories.length + p.pending.length;
-  // A ref, so a re-render never tears the observer down: a brief "not shown"
-  // in between would (correctly) close a voice window for good.
-  const reportRef = useRef(memory.reportVisible);
-  reportRef.current = memory.reportVisible;
-
-  useEffect(() => {
-    const el = ref.current;
-    if (!el || !open) return;
-    let inView = false;
-    const report = () => {
-      const shown = inView && document.visibilityState === "visible";   // hidden tab or minimised window: not shown
-      reportRef.current(p.request_id, instance, shown);
-    };
-    const io = new IntersectionObserver((entries) => {
-      inView = entries.some((e) => e.isIntersecting && e.intersectionRatio >= 0.5);
-      report();
-    }, { threshold: [0, 0.5, 1] });
-    io.observe(el);
-    document.addEventListener("visibilitychange", report);
-    return () => {
-      io.disconnect();
-      document.removeEventListener("visibilitychange", report);
-      reportRef.current(p.request_id, instance, null);
-    };
-  }, [p.request_id, instance, open]);
 
   const title = p.everything
     ? "Forget everything?"
     : `Forget ${n} ${n === 1 ? "memory" : "memories"}${p.about ? ` about “${p.about}”` : ""}?`;
 
   return (
-    <div className={`forget-card forget-card--${card.status}`} ref={ref} role="alertdialog" aria-label={title}
-      data-request={p.request_id}>
+    <div className={`forget-card forget-card--${card.status}`} role="alertdialog" aria-label={title}
+      data-request={p.request_id} data-where={where}>
       <header>
         <strong>{title}</strong>
         <button className="icon-btn icon-btn--visible" aria-label="Close (nothing is deleted)" title="Close: nothing is deleted"
@@ -96,14 +60,7 @@ export function ForgetCard({ card, memory, where }: { card: ForgetCardState; mem
         </p>
       )}
       <p className="hint">Conversations are <strong>not</strong> deleted.</p>
-      {card.voice?.state === "listening" && open && (
-        <p className="forget-card__listening" role="status">
-          <span className="dot" /> {card.voice.hint ?? "Listening for yes or no · not identity verification · the buttons are most reliable"}
-        </p>
-      )}
-      {card.voice?.state === "closed" && open && card.voice.reason && VOICE_CLOSED[card.voice.reason] && (
-        <p className="hint">{VOICE_CLOSED[card.voice.reason]} Please use the buttons.</p>
-      )}
+      {open && <p className="hint">Nothing is deleted unless you press the button below. Saying or typing “yes” doesn't confirm.</p>}
       {card.message && <p className={`forget-card__msg ${open ? "" : "forget-card__msg--final"}`}>{card.message}</p>}
       {open ? (
         <div className="forget-card__actions">

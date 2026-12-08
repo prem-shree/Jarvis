@@ -3,7 +3,7 @@ import type { MemoryApi } from "../hooks/useMemory";
 import { memoryApi } from "../lib/api";
 import { ForgetCard } from "./ForgetCard";
 
-/** Memory lines in the chat: saved / updated (with Undo), suggestions, notices, card answers and chat cards. */
+/** Memory lines in the chat: saved / updated (with Edit and Undo), suggestions, notices and chat cards. */
 export function MemoryNotes({ memory }: { memory: MemoryApi }) {
   const chatCards = Object.values(memory.cards).filter((c) => c.preview.origin === "chat");
   return (
@@ -26,13 +26,6 @@ export function MemoryNotes({ memory }: { memory: MemoryApi }) {
             return <Proposal key={n.id} memory={memory} note={n} />;
           case "notice":
             return <div key={n.id} className="mem-note mem-note--notice" role="status">{n.text}</div>;
-          case "answer":
-            return (
-              <div key={n.id} className="mem-note mem-note--answer" role="status">
-                {n.heard && <span className="mem-note__heard">{n.via === "voice" ? "Heard" : "You"}: “{n.heard}”</span>}
-                <span>{n.text}</span>
-              </div>
-            );
         }
       })}
       {chatCards.map((c) => <ForgetCard key={c.preview.request_id} card={c} memory={memory} where="chat" />)}

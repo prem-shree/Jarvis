@@ -1,6 +1,6 @@
 # Phase 4 roadmap
 
-Status: **implemented: 4A items A2, A3, A4 and A6, and 4B milestones 1–6.** Every milestone passes its automated tests and the Windows CI. **None of it has been validated on your Alienware yet**: that is [VALIDATION.md](VALIDATION.md) (steps 0–6 for Phases 1–3 and the 4A items, step 7 for memory). Automated tests and Windows CI are not hardware validation: the Alienware checks are listed in [VALIDATION.md](VALIDATION.md).
+Status: **implemented: 4A items A2, A3, A4 and A6, and 4B milestones 1–6, with spoken confirmation of deletions removed afterwards at your decision (architecture revision 5).** Every change passes its automated tests and the Windows CI. **None of it has been validated on your Alienware yet**: that is [VALIDATION.md](VALIDATION.md).
 
 Phase 4 in the original plan is **persistent memory**: JARVIS remembers your preferences, facts and ongoing projects across sessions, and you can see and control everything it remembers. I recommend running it in two tracks:
 
@@ -47,11 +47,7 @@ The full technical design (revision 4; revision 3 approved as the direction, plu
 - **"Remember that I take my coffee black."** Saved immediately, no second confirmation. The chat shows *Saved to memory · Edit · Undo*.
 - **Inferred suggestions** ("your sister Priya lives in Leeds") wait as **pending proposals**. They appear in the chat and the Memory panel only, are never spoken, and can be reviewed later.
 - **The on-screen button is the primary way to confirm a deletion.** JARVIS speaks only a count ("3 memories about Priya"), never the memories themselves. The full list stays on screen, and Confirm and Cancel are always available. Claude itself can never confirm a deletion.
-- **Optional spoken confirmation, off by default.** You enable it in Voice settings, after an explanation that says plainly it is **not identity verification**. When enabled:
-  - a "yes" counts only as your very next utterance after the question, within 30 s, with the card visible, an exact short answer, recognised with high confidence and in a quiet room;
-  - any uncertainty, hedge or possible other speaker means no deletion and **the button is required**: one voice attempt per deletion, never retried;
-  - any "no", "don't" or "cancel" in the answer rules out approval;
-  - closing the card invalidates the whole confirmation, including an answer still being processed.
+- **Deletions are confirmed only on screen.** JARVIS speaks only a count ("3 memories about Priya"), never the memories themselves. The full list stays on screen, and only the card's **Forget N** button deletes. Saying or typing "yes" never does. (Spoken confirmation was built in milestone 2b and removed at your decision; see *Revision 5* below.)
 - **"Forget this" / "forget everything about X".** Always previewed: every affected memory is listed together, plus the summaries that would be rewritten. Deletion happens only after you confirm, followed by a 10-second undo. **Conversations are never deleted as part of forgetting;** that is a separate, explained action.
 - **Relevant memories only.** Each request carries at most a few memories that match what you asked, or none. "Used N memories" under each reply shows which.
 - **A dedicated Memory panel:** search, edit (with history and revert), pin, mark as sensitive, delete, review proposals, manage summaries, and export to portable JSON.
@@ -67,7 +63,7 @@ Progress (each milestone is a separate commit with its own tests):
 |---|---|
 | 1. Store, schema, migration, credential filter, REST, forget and undo | **Done** |
 | 2. Intent detection, Gatekeeper, tool loop | **Done** |
-| 2b. Optional voice confirmation | **Done** (automated tests; not yet validated on your hardware) |
+| 2b. Optional voice confirmation | **Removed** (revision 5): deletions are confirmed only with the button |
 | 3. Retrieval and "Used N memories" | **Done** |
 | 4. UI | **Done** (automated tests and browser E2E; not yet checked on your hardware) |
 | 5. Session summaries | **Done** (automated tests; the live accuracy run needs your API key) |
@@ -76,7 +72,7 @@ Progress (each milestone is a separate commit with its own tests):
 
 1. Store, schema and migration (memory off), revisions, credential filter, REST API with confirmed forget and undo.
 2. Intent detection, Gatekeeper and the tool loop.
-   - 2b. Optional voice confirmation (off by default): the setting and its explanation, speech-recognition confidence, the safeguard checks, fixed spoken templates, and the full test matrix (second person, TV audio, cancel never approval, closing the card).
+   - 2b. Optional voice confirmation (off by default). *Implemented, then removed in revision 5.*
 3. Relevance-based retrieval and "Used N memories".
 4. UI: first-run explanation, Memory panel, chips, forget confirmation card, undo.
 5. Session summaries with the configurable model, plus a summary-accuracy test set.
@@ -86,9 +82,9 @@ Notes on milestone 2 (interpretations of the architecture, not changes to it):
 
 - **Memory off and "remember that…":** the request to Claude is byte-for-byte the Phase 3 request (no tools, the Phase 3 persona). After the reply, the chat alone (never speech) shows a note that memory is switched off and how to turn it on.
 - **Tool-round cap:** after 4 tool rounds the next request uses `tool_choice: none`. If a model still returns a tool call, it is not run and the loop ends.
-- **Answers to a card** are decided by fixed rules, never by Claude (milestone 2b, below).
+- **Approving a deletion** is the card's button only, never Claude (revision 5).
 
-Notes on milestone 2b (how the approved rules were made concrete):
+Notes on milestone 2b (history: this was removed in revision 5, below):
 
 - **Typed answers** (section 4.4 step 3 and 4.5e): the next typed message in the same connection and conversation, within 30 seconds of the reply that opened the card, with the card reported visible, under rules a–c. They work whether or not spoken confirmation is on. Anything else is an ordinary message. Answers are not sent to Claude and are not added to the conversation history.
 - **The second decode** (section 4.5d says "beam 5 with a different temperature"): faster-whisper uses beam search only at temperature 0, so the second decode samples at temperature 0.2 and keeps the best of 5 candidates.
@@ -110,9 +106,9 @@ Notes on milestone 3:
 Notes on milestone 4:
 
 - **Where cards appear:** a card opened from the chat is shown under the reply, and also pinned at the top of the Memory panel while it is open, so it stays reachable if you scroll. A card opened from the panel stays in the panel.
-- **Visibility** is the card's own: at least half of it in view *and* the window visible. If a card has more than one copy on screen, it counts as shown when any copy is. Re-rendering never reports it hidden for a moment (an earlier draft did, which correctly closed voice windows for good; the browser tests caught it).
+- **Visibility reports** (removed in revision 5) told the backend whether a card was on screen, for spoken answers.
 - **Switching or leaving a session** cancels that session's open chat cards (nothing is deleted).
-- **Answers to a card** appear as a short note in the chat and are not added to the conversation history (as in milestone 2b).
+- Chat messages after a card opens are ordinary requests (revision 5).
 - **Browser test limits:** the "card not on screen" test hides the page by simulating the browser's `visibilityState`; minimising a real window is part of the hardware checks.
 
 Safeguard strengthened during milestone 4 (no rule relaxed): repeated runs of the real-model fixtures showed that "you say *No* while another person says *Yes*" was sometimes **accepted** (about 1 run in 6; Piper's synthesis varies from run to run). Whisper heard only "Yes.", and the median pitch of the two overlapping voices (129–157 Hz) fell within 1.6× of the request's 98 Hz. The pitch check now also requires at least 80% of the answer's voiced frames to be within 1.6× of the request's pitch (`pitch_inconsistent` otherwise). Measured on the fixtures: your own answers score 0.93–1.0; another voice, alone or overlapping yours, scored 0.5 or lower. This narrows the residual risk; it does not remove it, and it is still not speaker identification. After the change, 16 of 16 instrumented runs of that fixture were rejected, but 1 of 10 full real-model runs still accepted it, so the test can still fail. It is kept strict, not relaxed. Offline, with a second *male* voice close in pitch to yours, "No" plus their "Yes" passed the pitch checks in 8 of 12 syntheses. Pitch cannot separate similar voices. Requiring every frame to agree was measured and rejected: it refused too many of your own answers ("Yes, please." passed in only 3 of 12) without fixing the similar-voice case.
@@ -135,15 +131,25 @@ Notes on milestone 6:
   - **Edit** on a suggestion in the chat (sections 7.3 and 8.2: Keep, Edit, Discard). Saving an edit keeps the suggestion with your wording; as with Keep, your click is the approval.
   - **Origin and sensitive filters** in the Memory panel (section 7.3).
   - **`doctor --live-memory`** (section 9, "Live (opt-in)"): remember, recall in a new session and a confirmed forget, through the real app and Claude, on a throwaway database. The confirmation is the Confirm button's own REST call.
-- **New docs:** VALIDATION.md step 7 (memory and spoken confirmation on your hardware, with a results template), a memory checklist in SETUP_AND_TESTING.md, the memory module map and security rows in ARCHITECTURE.md, and the README.
+- **New docs:** VALIDATION.md step 7 (memory on your hardware, with a results template), a memory checklist in SETUP_AND_TESTING.md, the memory module map and security rows in ARCHITECTURE.md, and the README.
 
 ### Known limitations and open risks
 
-- **Spoken confirmation: a similar voice can get through.** If you say "No" while someone with a similar voice says "Yes", the loudness and pitch checks can pass it, and in about 1 of 10 real-model test runs it was accepted (milestone 4 notes). This is why the setting is off by default and the explanation says it is not identity verification. **Decision for you:** keep it as an opt-in with this risk documented (current state), or remove spoken confirmation for deletions altogether. I haven't changed the approved design either way.
-- **Some clean spoken "yes" answers are refused** at the approved confidence thresholds. The result is always "please use the button", never a deletion. VALIDATION.md 7f.2 measures the rate with your voice.
+- ~~Spoken confirmation: a similar voice can get through.~~ **Resolved by removal (revision 5).** Spoken confirmation no longer exists.
 - **Live summary accuracy not measured.** `doctor --live-summaries` and `doctor --live-memory` need your API key; this environment has none.
-- **Browser tests simulate a hidden card** (`visibilityState`); minimising a real window is VALIDATION.md 7f.6.
-- **Synthetic voices only.** Every real-model voice test uses Piper voices, not your voice, room or microphone.
+- **Synthetic voices only.** Every real-model voice test uses Piper voices, not your voice, room or microphone. VALIDATION.md step 7 checks your own.
+
+### Revision 5: spoken confirmation of deletions removed
+
+Your decision, after the tests above: another person's "Yes" over your "No" could be accepted, voice recognition is not identity verification, and destructive memory operations need dependable authorisation.
+
+- **Removed:** the `voice_confirm_deletions` setting and its dialog; the voice answer window and its checks; typed "yes" answers in the chat; the card's visibility reports; `memory_forget_voice` and `memory_forget_answer`. The voice pipeline is back to its milestone 2 state (no utterance facts, reference loudness or pitch, or second decode).
+- **Only approval:** the card's **Forget N** button (`POST /api/memory/forget/{id}/confirm`), plus `FORGET` typed into the card for *Forget everything*.
+- **Kept:** previews of every affected item, the stale-list check, expiry, closing rules, the 10-second undo, the count-only spoken line (it now asks no question: *"… Nothing is deleted unless you press Forget on the screen."*), and speech being held in a possible forget turn so Claude's text is never read out.
+- **Upgrade:** a stored `voice_confirm_deletions` value is dropped at start-up (and logged as `spoken confirmation removed` if it was on). Sending it to the settings API returns 422.
+- **Regression tests:** `tests/test_deletion_button_only.py` covers more than 30 spoken phrases through the microphone path and as voice turns (accepted forms, hedges, "No. Yes.", cancel phrases, voice commands), typed answers, several approvals in a row, Claude reacting to a "yes", old settings, and the real speech models with a second voice speaking over yours. In the browser, `e2e/memory.e2e.cjs` covers a spoken "yes", several approvals and a voice command, "No" with another voice's "Yes, delete them", a typed "yes", and closing the card.
+
+*Historical (before revision 5):* the measurements below were made on the removed feature.
 
 Measured with the real models (synthetic Piper voices, not your voice or room; `tests/test_voice_confirm_real.py`): "Yes, delete them" from the requesting voice was accepted. Every second-person, TV and echo fixture was rejected: by pitch mismatch, loudness mismatch, low recognition confidence, or because the first utterance was a different request. In "you say no while another person says yes", Whisper heard only "Yes."; only the coarse pitch check stopped it. A second person with a similar voice could get through in that case. This is the residual risk section 4.5d describes, and why the setting is off by default. With the approved confidence thresholds, some clean answers are also rejected (for one synthetic voice a plain "Yes." scored below −0.4): the result is "please use the button", never a deletion.
 
@@ -158,7 +164,7 @@ Size: about the same as Phase 3. Each milestone is its own commit, with all exis
 | Inferred memories | Ask first; shown only in the chat and the panel, never spoken |
 | Explicit "remember this" | Saved immediately |
 | Forgetting (including "forget this") | Always previewed in full and confirmed, then a 10-second undo |
-| Spoken confirmation | Optional and **off by default**; the button is primary. When enabled: strict safeguards, not identity verification, button required on any uncertainty (no retries), cancel never approval, closing the card invalidates everything |
+| Spoken confirmation | **Removed** (revision 5). Deletions are confirmed only with the on-screen button. |
 | Conversations | Never deleted by forgetting; a separate, explained action |
 | Memory panel | Dedicated panel, separate from Sessions |
 | Session summaries | Included; cheaper, configurable model |
@@ -168,13 +174,12 @@ Size: about the same as Phase 3. Each milestone is its own commit, with all exis
 | Retrieval | Relevance-first; no personal information without a match |
 | Disabling | Stops retrieval and creation; deletes nothing |
 
-No design questions remain open. Revision 3 is approved as the design direction; revision 4 adds your final safety requirements for spoken confirmation.
+No design questions remain open. Revision 5 (removing spoken confirmation) is your latest decision; revision 4 added the earlier safety requirements for spoken confirmation.
 
 ## Next steps
 
 1. You run [VALIDATION.md](VALIDATION.md) on the Alienware, including step 7, and send the results template plus `doctor.txt`, `memory.txt` and `summaries.txt`.
-2. You decide on spoken confirmation (see *Known limitations*): keep it as an off-by-default opt-in, or remove it.
-3. From your results: whether to do the deferred 4A items (A1, A5, A7), whether `small.en` and the summary model are the right defaults, and any fixes. Then Phase 5.
+2. From your results: whether to do the deferred 4A items (A1, A5, A7), whether `small.en` and the summary model are the right defaults, and any fixes. Then Phase 5.
 
 ---
 

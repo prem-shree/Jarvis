@@ -1,6 +1,6 @@
 # Phase 4 technical architecture: persistent memory and session summaries
 
-Status: **revision 4, approved as the Phase 4 baseline. Nothing here is implemented.**
+Status: **revision 5, implemented.** Revision 4 was approved as the Phase 4 baseline. Revision 5 (your decision after the milestone 4–6 test results) removes spoken confirmation of deletions: see *Changes in revision 5*. Hardware validation is still outstanding ([VALIDATION.md](VALIDATION.md)).
 
 **Implementation rules (agreed with the approval):**
 - Phase 3 functionality is preserved; no unnecessary refactoring or changes to working components.
@@ -25,11 +25,23 @@ Status: **revision 4, approved as the Phase 4 baseline. Nothing here is implemen
 | D10 | Export is portable JSON. |
 | D11 | Retrieval is driven by relevance. No personal information is sent with a request unless the request calls for it. |
 | D12 | Switching memory off stops retrieval and all new memory creation, and deletes nothing. |
-| D13 | A deletion can be **confirmed by voice, under strict safeguards** (section 4.5). JARVIS speaks only a brief summary, never the memories themselves. The full list stays on screen, with Confirm and Cancel always available. A spoken "yes" counts only as a direct answer to an active confirmation. Low confidence, an ambiguous answer or a possible second speaker means no deletion. |
-| D14 | **Spoken confirmation is off by default** and is an optional setting you enable explicitly. The on-screen button is the primary and most reliable method. JARVIS never claims that speech recognition verifies who is speaking. Any uncertainty requires the button: voice is tried **at most once** per deletion and never retried. Cancelling by voice can never be read as approval, and closing the card invalidates the whole confirmation. |
+| D13 | **A deletion is approved only on screen** (revision 5; it replaces revision 4's spoken confirmation). The card's **Forget N** button is the one approval; *Forget everything* also needs `FORGET` typed into the card. Nothing spoken, no chat message (typed or transcribed) and no model output can approve a deletion (section 4.5). When a spoken request opens a card, JARVIS speaks only a count, never the memories. |
+| D14 | **No spoken confirmation of deletions** (revision 5). Speech recognition is not identity verification, and testing showed another person's voice over yours could be accepted. Ambiguous speech, simultaneous speech, voice commands and cancel phrases are all ordinary requests; none can approve a deletion. The previews, explicit confirmation, closing rules and undo are unchanged. |
 | R | Data stays local. You have complete control. Credentials are never stored. Memories are data, not instructions. Memory is searchable and persists across restarts. |
 
 Everything in Phases 1–3 keeps working unchanged. With memory off, which is the state after the upgrade, JARVIS sends exactly the same requests to Claude as it does today, and a test asserts this.
+
+### Changes in revision 5
+
+Your decision, after the spoken-confirmation tests showed that "No" from you with "Yes" from someone else could be accepted in about 1 run in 10:
+
+- **Spoken confirmation of deletions is removed** (D13, D14, section 4.5). The `voice_confirm_deletions` setting, its explanation dialog, the voice answer window, its speech checks (confidence, second decode, quiet room, loudness and pitch) and the card's visibility reports are gone.
+- **The on-screen button is the only approval.** Typed "yes" answers in the chat are removed as well: a chat message, typed or spoken, is always an ordinary request.
+- **Unchanged:** the preview of every affected item, explicit confirmation, the stale-list check, expiry, closing rules, `FORGET` for *forget everything*, the 10-second undo, and Claude's inability to confirm anything.
+- **Upgrade:** a stored `voice_confirm_deletions` value is ignored and removed at start-up. If it was on, the activity log records `spoken confirmation removed`. Sending the setting to the API is refused.
+- **Tests:** regression tests prove that spoken and typed input cannot approve a deletion, through fakes, the real speech models and the browser (section 9).
+
+The revision 3 and 4 notes below are kept as history.
 
 ### Changes in revision 4
 
@@ -188,7 +200,7 @@ CREATE VIRTUAL TABLE digests_fts USING fts5(
 | `context_budget_tokens` | `800` | The most memory and summary text added to one turn. |
 | `pending_days` | `30` | Unreviewed proposals lapse after this many days. `0` keeps them until you review them. The panel shows "expires in N days". |
 | `digest_idle_minutes` | `30` | A session counts as finished after this long without messages. |
-| `voice_confirm_deletions` | **`false`** | Optional. Allows spoken confirmation of deletions under the safeguards in section 4.5. Off (the default, also after the upgrade) means the on-screen button only. Turning it on needs an explicit action after an explanation (section 4.5). |
+| ~~`voice_confirm_deletions`~~ | — | **Removed in revision 5.** Deletions are confirmed only with the on-screen button. A stored value from an earlier version is ignored and dropped. |
 
 `.env` settings: `JARVIS_SUMMARY_MODEL` (default `claude-haiku-5-5`) and `JARVIS_SUMMARY_EFFORT` (default `low`); see section 6.3.
 
@@ -261,7 +273,7 @@ These tools run in the JARVIS backend; nothing runs on Anthropic's side. Each ha
 | `update_memory` | `id`, `content` | Correct a memory ("actually, I take it with milk now"). |
 | `forget` | `ids[]` **or** `about` | **Request** a deletion. It never deletes; it creates a confirmation (section 4.4). |
 
-There is deliberately **no tool that confirms a deletion.** Confirmation comes only from you: a button click, or a reply that the backend's deterministic check accepts (section 4.5). Claude never sees a confirm action, so neither a misunderstanding nor injected text can approve a deletion.
+There is deliberately **no tool that confirms a deletion.** Confirmation comes only from you, by pressing the card's button (section 4.5). Claude never decides whether a deletion is approved, and no chat message, typed or spoken, can approve one.
 
 ### 4.2 The Gatekeeper: your words decide, not the model's claims
 
@@ -328,9 +340,8 @@ All paths to a deletion produce the same **ForgetRequest**:
 - "About X" matches the subject, case-insensitively, and runs an FTS search of the content. Nothing is truncated: 1 match or 40, the card lists them all, scrolling if necessary.
 
 **3. Confirmation:**
-- **The on-screen button is the primary method:** click **Forget N** (or type an answer, under the rules in section 4.5c).
-- Only if you've enabled the optional voice confirmation can you also answer by voice, subject to every safeguard in section 4.5.
-- **Confirm** and **Cancel** stay on the card at all times, whatever happens by voice. Closing the card in any way (Cancel, ×, and the other cases in section 4.5f) invalidates the request.
+- **The on-screen button is the only method:** click **Forget N**. Nothing spoken or typed in the chat confirms (section 4.5).
+- **Confirm** and **Cancel** stay on the card at all times. Closing the card in any way (Cancel, ×, and the other cases in section 4.5) invalidates the request.
 - No answer leaves the card open; you can still click it later.
 - Requests expire after 10 minutes. Confirming re-checks the list, and if it changed in the meantime, a new preview is shown.
 
@@ -351,98 +362,34 @@ All paths to a deletion produce the same **ForgetRequest**:
 
 **Turning memory off** (D12) deletes nothing (section 7.1).
 
-### 4.5 Confirming a deletion by voice: safeguards (D13)
+### 4.5 Only the on-screen button confirms a deletion (D13, D14; revision 5)
 
-A spoken confirmation is handled by `forget.py`'s **VoiceConfirm**. That is deterministic backend code, separate from Claude. Every rule below has to pass; any failure means **no deletion**.
+Revision 4's spoken confirmation was removed. Its full text is in the git history (commit `2d6447f`, milestone 2b).
 
-**Off by default (D14).** `voice_confirm_deletions` is `false` after the upgrade and on a fresh install. While it is off:
-- no voice window ever opens, and nothing you say can confirm a deletion;
-- JARVIS still speaks the count-only summary (rule a), ending *"Please use the Confirm or Cancel button on screen"*;
-- a spoken "no" or "cancel" is treated like any other request, not as an answer to the card. Cancelling, like confirming, is a button.
+**The approval.** `ForgetManager.confirm(request_id, typed=None)` is called only by `POST /api/memory/forget/{id}/confirm`, which is what the card's **Forget N** button sends. It takes no voice, chat or model input. For *forget everything*, `typed` must be `FORGET`, typed into the card's own field.
 
-**Enabling.** Only through Voice settings → *Allow spoken confirmation of deletions*. Ticking it opens a short explanation, and only its **Enable** button turns the setting on:
+**Spoken and typed chat input.** Every chat message is an ordinary request, whether typed or transcribed from speech, and whatever it says: "yes", "confirm", "delete them", "no, yes", a voice command such as "Hey JARVIS, confirm the deletion", a hedge, or a cancel phrase. Claude may answer it, and may even call the forget tool again, which only opens another preview. Nothing in a chat turn can reach the confirmation call. Cancelling is also a button (Cancel or ×).
 
-> Spoken confirmation lets you answer "yes" or "no" when JARVIS asks to delete memories.
-> **It is not identity verification.** Speech recognition can't establish who is speaking. Someone else in the room, or audio from a TV or call, could in rare cases be heard as your answer.
-> JARVIS accepts only a short, clear answer, straight after its question, with the list visible. If anything is uncertain, it asks you to use the button instead.
-> The on-screen Confirm button is always the most reliable way to approve a deletion.
-> [Enable] [Keep button only]
+#### a. What JARVIS says: counts only, and no question
 
-The activity log records `voice confirmation enabled` / `disabled`. Turning it off takes effect at once, closing any open voice window.
+In a turn that opens a deletion card, the speech pipeline speaks a **fixed template** from the backend (`memory/card_prompt.py`) **instead of** Claude's reply. Claude's text still appears in the chat. The template gives counts only, plus the subject *only if you named it yourself*:
 
-Everything below applies only while it is enabled.
+> "I found 3 memories about Priya. The full list is on your screen. Nothing is deleted unless you press Forget on the screen."
 
-#### a. What JARVIS says: a brief summary, never the memories
-
-- The spoken prompt is a **fixed template** filled by the backend, not text from Claude. In a turn that opens a ForgetRequest, the speech pipeline speaks this template **instead of** Claude's reply text. Claude's text still appears in the chat, next to the card.
-- The template says counts only, plus the subject *only if you named it yourself* in your request:
-
-  > "I found 3 memories about Priya, 1 suggestion and 2 summaries. The full list is on your screen. Should I remove them?"
-
-  For "forget this", it says: *"I found 1 memory. It's shown on your screen. Should I remove it?"* The memory's text is never spoken, and neither are sensitive subjects you didn't say aloud yourself.
-- **The prompt contains none of the accepted answers** (rule c), which is why it says "remove" rather than "delete" or "forget". A test checks every template against the accepted list, so JARVIS's own voice, heard back through the speakers, can never confirm its own question.
+The memories' text is never spoken. The template asks no question, because nothing you say can answer it.
 
 #### b. The full list stays visible
 
-- The card lists every memory, pending suggestion and summary affected. It is shown in the chat and pinned in the Memory panel while open.
-- The browser reports whether the card is actually **on screen**: the tab is visible, the window isn't minimised, and the card isn't scrolled out of view (`forget_card_visible{request_id, visible}`).
-- The voice window opens **only if the card is reported visible.** If the card becomes hidden while the window is open, the window closes for good and the button is required: *"Please use the Confirm button on screen."* The card itself stays open.
+The card lists every memory, pending suggestion and summary affected. It is shown in the chat and pinned in the Memory panel while open, and it says: *"Nothing is deleted unless you press the button below. Saying or typing "yes" doesn't confirm."*
 
-#### c. A "yes" counts only as a direct answer to an active confirmation
+#### c. Closing the card invalidates the request
 
-1. **A voice window opens** when the spoken prompt *finishes playing*. It lasts **30 seconds**, and covers only the **next utterance** you make.
-   - Speech that starts while JARVIS is still speaking, or within 1 s afterwards (the existing playback guard), is not an answer.
-   - After that first utterance the window closes, whatever it contained, and **never re-opens** for that request. Each deletion gets at most one voice window.
-2. **Bound to the session.** The window belongs to the browser connection that opened the request. Another tab or device can't answer it by voice.
-3. **The whole utterance must be a confirmation.** After normalising case and punctuation, the transcript must *equal* one of these forms. It isn't enough to contain one, so "don't delete them" can never match "delete them". At most 5 words:
-   - *yes · yes please · yes delete them · yes delete it · yes forget them · yes forget it · confirm · confirmed · delete them · forget them*
-4. **Hedges, conditions or mixed signals make it ambiguous:** *maybe, I think, I guess, probably, sort of, not, don't, no, but, except, apart from, wait, hold on, actually, hmm, um* (when mixed with yes), or anything beyond the accepted form ("yes, but keep the first one").
-5. **Cancel always wins, and can never become approval.**
-   - Any negative or cancel word anywhere in the utterance rules out approval, whatever else it contains: *no, nope, not, don't, do not, cancel, stop, keep, never, wait, hold on*. Examples: "no, delete them", "don't delete them", "yes, no, wait", "cancel, yes".
-   - A **plain cancel** (*no · nope · cancel · stop · don't · keep them · never mind*, alone) cancels the request. Cancelling is the safe direction, so it needs only a clear transcript, not the full confidence bar below.
-   - A **mixed** answer ("no, delete them", "yes … no") neither deletes nor cancels. The voice window closes and the card waits for a button.
-   - If the two decodes in section d disagree between a confirmation and a cancel (one hears "yes", the other "no"), that is **never** approval. The window closes and the button is required.
-   - The approval check runs only after the cancel check has found no cancel word, in a single function with a test for every ordering.
-6. **Nothing else confirms.** A "yes" in any other context does nothing to deletion state: no window, a closed window, a different conversation, or a typed message about something else. That includes a "yes" to an unrelated question from JARVIS. If the next utterance is a different request (long, or not a yes/no), the voice window closes, the request is handled normally, and **the card stays open for the button.**
+The card is closed by **Cancel**, its × button, switching or deleting the session, turning memory off, the browser connection dropping, or expiry after 10 minutes. Then:
+- the server marks the ForgetRequest cancelled and discards its id and preview in a single step under the request's lock;
+- a later Confirm for that id, from a stale tab for example, is refused (HTTP 409 / `forget_invalid`), and nothing is deleted;
+- deleting again starts over with a new preview and a **new id**.
 
-#### d. Low confidence or a possible second speaker: don't proceed
-
-Speech recognition gains a confidence report: per-segment average log-probability, no-speech probability, and compression ratio from faster-whisper, plus signal facts from the voice pipeline. The answer is **rejected as uncertain** if any of these hold:
-
-| Check | Rejects when |
-|---|---|
-| Recognition confidence | average log-probability < −0.4, or no-speech probability > 0.3, on any segment |
-| Agreement | a second, independent decode of the same audio (beam 5 with a different temperature) doesn't produce the same accepted form |
-| Clean utterance | the audio is more than 2.5 s long, or has more than one speech segment (the VAD saw a pause and more speech), as with "yes … [someone else talking]" |
-| Quiet room before the answer | in the 2 s before the utterance, there was speech-like sound **while JARVIS was silent** (a TV or another person talking) |
-| Signal consistency (not identity) | loudness and pitch differ sharply from your request that opened the deletion. This is a coarse heuristic that only rejects obvious mismatches; it does not identify the speaker (see below). |
-| Overlap with playback | any part of the utterance overlaps JARVIS's own audio or its 1 s echo tail |
-
-**On any uncertainty, the button is required. Voice is never retried.** JARVIS says *"I couldn't confirm that by voice. Please use the Confirm or Cancel button on screen."* The voice window closes for good for that request. The card stays open with both buttons, and nothing is deleted. The same applies when the answer is ambiguous or mixed (rule c), or the card isn't visible (rule b). There is no second voice attempt and no loop.
-
-**Not identity verification:** JARVIS has no speaker identification, and nothing in this design is one.
-- The loudness and pitch check above is a coarse signal-consistency heuristic. It can reject an obvious mismatch, but passing it doesn't show that the speaker is you.
-- These checks make it **less likely** that a TV, a bystander or JARVIS's own echo confirms a deletion. They can't rule it out, for example a person close to the microphone saying "yes" right after the question.
-- No UI or spoken text may say or imply that JARVIS recognised or verified you. The wording is fixed in templates, and a test checks them (section 9).
-- Even if the opt-in personal wake-word verifier (roadmap item A5) is added later, it won't be used to approve deletions.
-- This is why spoken confirmation is off by default, and why the on-screen button stays the primary and most reliable method.
-
-#### e. After a spoken confirmation
-
-- JARVIS speaks a fixed template: *"Done. 3 memories deleted. You can undo on screen for 10 seconds."*
-- The undo bar appears as for a click.
-- The activity log records `forget confirmed: 3 items (by voice, confidence 0.94)`, or `(by button)`, so you can always see how a deletion was approved.
-- A **typed** answer follows the same rules a–c (the voice-specific checks in d don't apply to typing).
-
-#### f. Closing the card invalidates the whole confirmation
-
-The card is closed by **Cancel**, its × button, a spoken or typed cancel, switching or deleting the session, turning memory off, turning voice confirmation off (this closes the voice window only), the browser connection dropping, or the 10-minute expiry. When the card is closed:
-- the server marks the ForgetRequest cancelled and discards its id, preview and voice window, all in a single step under the request's lock;
-- an utterance that is still being transcribed is discarded, even if it turns out to be "yes";
-- a later Confirm for that id, by button, voice, typing or a stale tab, is refused (HTTP 409 / `forget_invalid`), and nothing is deleted;
-- deleting again starts over: a new preview, with a **new id** and, if enabled, its own single voice window. Nothing carries over from the closed card.
-
-The activity log records `forget cancelled (closed)`, `(by voice)` or `(expired)`.
+The activity log records `forget confirmed: N items (by button)`, `forget cancelled (closed)` or `(expired)`.
 
 ### 4.6 The tool loop (`LLMService.run_turn`)
 
@@ -617,7 +564,7 @@ The log records **events, never memory text**, so forgotten content can't surviv
 - `summary updated (claude-haiku-5-5, 6.2k tokens)`;
 - `memory exported`;
 - `voice confirmation enabled` / `disabled`;
-- `forget cancelled (closed | by voice | expired)`.
+- `forget cancelled (closed | expired)`.
 
 ---
 
@@ -651,7 +598,7 @@ There is **no endpoint that deletes memories without a ForgetRequest.**
 - `memory_undo{undo_id, label, expires_in}`.
 
 **WebSocket events (client → server):**
-- `forget_card_visible{request_id, visible}` (section 4.5b).
+- ~~`forget_card_visible`~~: removed in revision 5 (it only gated spoken answers). The server rejects it as an unknown message type.
 
 **Speech pipeline change:** final transcripts gain `confidence{avg_logprob, no_speech_prob, compression_ratio, segments}` plus `overlap_playback` and `prior_speech_ms`. `SpeechToText` gains a `transcribe_detailed()` method; the existing `transcribe()` is unchanged.
 
@@ -669,13 +616,13 @@ There is **no endpoint that deletes memories without a ForgetRequest.**
 **Chat additions:**
 - the proposal chip;
 - the "Saved to memory" and "Updated" lines with Undo;
-- the forget confirmation card, with Confirm and Cancel always present and Confirm as the primary action. While the optional voice window is open, it shows *"Listening for yes or no · not identity verification · the buttons are most reliable"*. It also sends a visibility report (section 4.5b);
+- the forget confirmation card, with Confirm and Cancel always present and Confirm as the primary action. It states that nothing is deleted unless you press the button;
 - the undo bar;
 - "Used N memories" under replies.
 
 **Elsewhere:**
 - Modules panel: **Memory** reads `ON · 143` or `OFF`.
-- Voice settings: *Allow spoken confirmation of deletions* (off by default), with the explanation dialog in section 4.5.
+- Voice settings: no memory options (revision 5 removed *Allow spoken confirmation of deletions*).
 - The first-run explanation card (section 7.1).
 
 ---
@@ -695,21 +642,10 @@ There is **no endpoint that deletes memories without a ForgetRequest.**
 | Summaries | Rolling fold at the threshold; digest proposals go to Pending only; configurable model; a refusal or invalid output falls back cleanly; no backfill without the explicit action. |
 | Tool loop | Scripted fake LLM: explicit save, proposal, update, forget → card → confirm or cancel; refusal mid-tool; `max_tokens`; interruption. |
 | Speech | Proposals are never spoken; the forget prompt is the fixed template, spoken once instead of Claude's text. |
-| Voice confirmation: what is spoken | The spoken prompt contains counts only: never memory text, and never a subject you didn't name. Asserted for "forget this", "forget about X" (named) and panel-initiated requests. The prompt contains **none** of the accepted answers. |
-| Voice confirmation: off by default | After the upgrade and on a fresh install, `voice_confirm_deletions` is false. No voice window opens; a spoken "yes" (or "no") doesn't change the card; the spoken summary ends by pointing to the buttons; the button works. |
-| Voice confirmation: enabling | Only the explanation dialog's **Enable** turns it on. Closing the dialog or *Keep button only* leaves it off. Enabling and disabling are logged. Disabling while a window is open closes it at once. |
-| Voice confirmation: no identity claims | Every spoken template and UI string for this feature is checked against a list of forbidden claims (e.g. "verified", "recognised your voice", "it's you", "identity confirmed"). The enable dialog and the listening hint contain "not identity verification". |
-| Voice confirmation: accepted | (Enabled.) Each accepted form, as the next utterance, inside the window, with the card visible, high confidence and a quiet room → deleted, undo shown, logged "by voice" with its confidence. |
-| Voice confirmation: rejected, not deleted | A "yes" before the prompt finished or during the echo tail; after 30 s; a second utterance; another connection; card not visible; hedged or conditional answers ("yes but keep the first", "I think so", "yeah maybe", "hmm yes"); more than 5 words; a "yes" in an unrelated turn (a different open question from JARVIS, no active request, or a request already cancelled or expired); a typed "yes" in a later, unrelated message. |
-| Voice confirmation: uncertain → button required | Each check in section 4.5d on its own: low average log-probability, high no-speech probability, the two decodes disagreeing, multiple segments, more than 2.5 s, prior speech while JARVIS was silent, a sharp loudness or pitch mismatch, overlap with playback. Each closes the voice window **for good**: a following clear "yes" does nothing, no second window opens, nothing is deleted, and the button still works. Also asserted: at most one voice window per request id, across all code paths. |
-| Voice confirmation: cancel | *no / nope / cancel / stop / keep them / never mind* cancels, including at lower confidence; nothing is deleted. |
-| Voice confirmation: cancel is never approval | Each of these is **not** approval: "no", "no delete them", "no, yes", "yes no", "yes, no, wait", "don't delete them", "don't forget them", "do not delete it", "not yes", "cancel delete them", "keep them, yes", "yes… wait". Decodes disagreeing ("yes" vs "no", "yes" vs "nope") → not approval, button required. A property test generates random orderings of accepted forms with negative words and asserts that none confirms. |
-| Voice confirmation: closing the card | Closing by Cancel, ×, voice cancel, session switch, session delete, memory off, connection drop and expiry each invalidate the request. A "yes" being transcribed at the moment of closing is discarded. A later Confirm for the old id (button, voice, typed, a second stale tab) → 409, nothing deleted. A new forget of the same items gets a new id, and nothing from the old card applies to it. Race test: close and confirm sent concurrently, 1,000 times → never a deletion after the close was accepted. |
-| Voice confirmation: a second person | Recorded two-speaker fixtures through the real pipeline: (1) you ask to forget, and the other person says "yes" while you are silent; (2) the other person is talking when the window opens, then you say "yes" (prior speech → rejected); (3) you say "no" while the other person says "yes" (overlap or multiple segments → not approval); (4) the other person says "yes" from across the room at a clearly different level and pitch. None deletes. Fixture (1) at close range is the documented residual risk (section 4.5d): the test records whether the heuristics caught it, and the docs say plainly that they may not. |
-| Voice confirmation: TV audio | Recorded fixtures: TV dialogue containing "yes" in the background throughout; a TV ad saying "yes, delete them"; TV audio starting just before your "yes"; TV under your "yes". Continuous background speech is caught by the quiet-room check, and a TV under the answer by the second decode or multi-segment checks. None deletes. |
-| Voice confirmation: self-echo | Real-pipeline test: JARVIS's spoken prompt is fed back as microphone input (speakers into the mic) and must never confirm. A recording of a TV-style second voice saying "yes" over silence from the user must not confirm. |
+| Button only (revision 5) | `ForgetManager.confirm` takes no voice, chat or model input. Through the microphone (fakes) and as voice chat turns: 30+ phrases (accepted forms, hedges, simultaneous "No. Yes.", cancel phrases, voice commands) never delete, never close the card, and the button still works with undo. Typed "yes" / "confirm" / "FORGET" in the chat never delete. Several spoken approvals in a row never delete. Claude reacting to a spoken "yes" can only open another preview. The removed `forget_card_visible` message is refused. Settings stored before the removal are ignored and logged. Expiry, closing, stale ids and `FORGET` are unchanged. |
+| Button only, real models | Real Silero, Whisper and Piper: a clear spoken "Yes, delete them", and "No" with a second voice's "Yes" on top, after a spoken forget: transcribed as ordinary requests; nothing deleted. |
 | Buttons | Confirm and Cancel are present and working in every state: voice off, window open, window closed for each reason, card hidden, expired (shows the expired state, not a silent no-op). Confirm is the primary action. |
-| Browser E2E | First-run card; enabling; panel CRUD; search; history; export download; proposal chip; forget card with several matches; undo; voice "remember …" / "forget …" with the real speech pipeline; **spoken confirmation end to end** (off by default: "yes" does nothing; enabling through the dialog; accepted; a hedged answer → button required with no retry; the card hidden → not accepted; the card closed mid-answer → nothing deleted; the button after a closed window). |
+| Browser E2E | First-run card; enabling; panel CRUD; search; history; export download; proposal chip; forget card with several matches; undo; voice "remember …" / "forget …" with the real speech pipeline; **button only**: after a spoken forget, a spoken "yes", several approvals and a voice command in a row, and "No" with another voice's "Yes, delete them" on top delete nothing; a typed "yes" deletes nothing; Voice settings offer no spoken confirmation; a closed card can't be confirmed later. |
 | Live (opt-in) | `doctor --live-memory` (a real remember, recall and confirmed-forget cycle, cleaned up); `doctor --live-summaries` (the accuracy set, section 6.3). |
 
 ---
@@ -718,7 +654,7 @@ There is **no endpoint that deletes memories without a ForgetRequest.**
 
 1. **Store:** schema and migration (memory off), `MemoryStore`, revisions, `SecretFilter`, FTS, REST including ForgetRequest and undo, tests.
 2. **Intent, Gatekeeper and tool loop:** `intent.py`, `gate.py`, `run_turn`, the tools, tests.
-2b. **Voice confirmation (optional, off by default):** the setting and its explanation dialog, STT confidence reporting, VoiceConfirm with all of section 4.5's checks, the spoken templates, and the full test matrix in section 9.
+2b. ~~**Voice confirmation (optional, off by default)**~~: implemented, then **removed in revision 5**; deletions are confirmed only with the on-screen button.
 3. **Retrieval:** `MemoryContext` with relevance floor, sensitivity and budget; "Used N memories"; the off-switch request-equality test.
 4. **UI:** first-run card, Memory panel (all tabs), chips, forget card, undo bar, E2E.
 5. **Summaries:** rolling summaries and digests using the configurable cheap model, scrubbing on forget, the accuracy set and `doctor --live-summaries`.
@@ -730,11 +666,13 @@ Each milestone keeps all existing suites green and is its own commit.
 
 ## 11. Open questions
 
-None. Revision 3 is approved as the design direction, and revision 4 adds your final safety requirements. The hardware validation results, the 4A priorities and your go-ahead remain before implementation.
+None. Revision 5 removes spoken confirmation of deletions, at your decision. What remains is the hardware validation ([VALIDATION.md](VALIDATION.md)).
 
 ---
 
 ## 12. Design review (revisions 2 to 4)
+
+*History.* Findings 16 and 18–27 concern spoken confirmation, which revision 5 removed. They are kept as the record of why it was designed as it was; finding 17 (Claude's text is never spoken in a deletion turn) still applies.
 
 I reviewed the complete design against all your decisions and requirements. Changes made as a result:
 

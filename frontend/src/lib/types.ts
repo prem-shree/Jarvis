@@ -141,7 +141,6 @@ export interface MemoryPrefs {
   context_budget_tokens: number;
   pending_days: number;
   digest_idle_minutes: number;
-  voice_confirm_deletions: boolean;
 }
 
 export interface SessionSummary {
@@ -187,7 +186,6 @@ export interface ForgetPreview {
   conversations_deleted: false;
 }
 
-export type ForgetAnswerResult = "deleted" | "cancelled" | "button_required" | "changed" | "invalid" | "discarded";
 
 export interface ChatMessage {
   id: number | string;
@@ -268,8 +266,6 @@ export type ServerEvent =
       text: string;
       final: boolean;
       discarded?: boolean;
-      /** Consumed as an answer to a deletion card: never a chat turn. */
-      answer?: boolean;
       stt_ms?: number;
       audio_ms?: number;
     }
@@ -295,16 +291,4 @@ export type ServerEvent =
   | { type: "memory_settings"; settings: MemoryPrefs }
   | { type: "memory_forget_request"; request: ForgetPreview; changed?: boolean }
   | { type: "memory_forget_closed"; request_id: string; reason: string }
-  | { type: "memory_forget_voice"; request_id: string; state: "listening" | "closed"; reason?: string; hint?: string; seconds?: number }
-  | {
-      type: "memory_forget_answer";
-      request_id: string;
-      via: "voice" | "typed";
-      result: ForgetAnswerResult;
-      heard: string;
-      reason?: string;
-      message?: string;
-      undo_id?: string;
-      count?: number;
-    }
   | { type: "memory_undo"; undo_id: string; label: string; expires_in: number };

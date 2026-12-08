@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { ApiError, memoryApi } from "../lib/api";
 import type { ForgetPreview, MemoryCounts, MemoryItem, MemoryPrefs, ServerEvent } from "../lib/types";
 
@@ -10,7 +10,6 @@ export const DEFAULT_MEMORY_PREFS: MemoryPrefs = {
   context_budget_tokens: 800,
   pending_days: 30,
   digest_idle_minutes: 30,
-  voice_confirm_deletions: false,
 };
 
 export type CardStatus = "open" | "working" | "deleted" | "cancelled" | "expired" | "closed";
@@ -18,8 +17,6 @@ export type CardStatus = "open" | "working" | "deleted" | "cancelled" | "expired
 export interface ForgetCardState {
   preview: ForgetPreview;
   status: CardStatus;
-  /** The single voice window: open ("listening") or why it closed. */
-  voice: { state: "listening" | "closed"; reason?: string; hint?: string } | null;
   message: string | null;
   changed: boolean;
 }
@@ -28,8 +25,7 @@ export type ChatNote =
   | { id: string; kind: "saved"; memory: MemoryItem; undoId: string | null; undone?: boolean }
   | { id: string; kind: "updated"; memory: MemoryItem; undoId: string | null; undone?: boolean }
   | { id: string; kind: "proposed"; memory: MemoryItem; resolved?: "kept" | "discarded" }
-  | { id: string; kind: "notice"; text: string }
-  | { id: string; kind: "answer"; text: string; heard: string; via: "voice" | "typed" };
+  | { id: string; kind: "notice"; text: string };
 
 export interface UndoState {
   undoId: string;
@@ -41,7 +37,7 @@ let noteSeq = 0;
 const nid = () => `n${++noteSeq}`;
 
 /** Memory state for the UI: settings, counts, chat chips, deletion cards and undo. */
-export function useMemory(send: (p: Record<string, unknown>) => boolean) {
+export function useMemory() {
   const [prefs, setPrefs] = useState<MemoryPrefs>(DEFAULT_MEMORY_PREFS);
   const [loaded, setLoaded] = useState(false);
   const [counts, setCounts] = useState<MemoryCounts | null>(null);
@@ -50,8 +46,6 @@ export function useMemory(send: (p: Record<string, unknown>) => boolean) {
   const [undo, setUndo] = useState<UndoState | null>(null);
   const [version, setVersion] = useState(0);          // bumps when stored memories change
   const [error, setError] = useState<string | null>(null);
-  const visibleRef = useRef<Record<string, Record<string, boolean>>>({});
-  const sentVisibleRef = useRef<Record<string, boolean>>({});
 
   const refresh = useCallback(() => {
     memoryApi.settings().then((p) => { setPrefs(p); setLoaded(true); }).catch(() => {});
@@ -82,7 +76,6 @@ export function useMemory(send: (p: Record<string, unknown>) => boolean) {
       [preview.request_id]: {
         preview,
         status: "open",
-        voice: cs[preview.request_id]?.voice ?? null,
         message: changed ? "The list changed since it was shown. Please check it again." : null,
         changed,
       },
@@ -131,27 +124,9 @@ export function useMemory(send: (p: Record<string, unknown>) => boolean) {
             const message = e.reason === "expired"
               ? "This confirmation expired. Nothing was deleted; ask again if you still want to."
               : "Cancelled. Nothing was deleted.";
-            return { ...cs, [e.request_id]: { ...c, status, message, voice: null } };
+            return { ...cs, [e.request_id]: { ...c, status, message } };
           });
           return true;
-        case "memory_forget_voice":
-          patchCard(e.request_id, { voice: { state: e.state, reason: e.reason, hint: e.hint } });
-          return true;
-        case "memory_forget_answer": {
-          const text = e.message ?? {
-            deleted: `Deleted ${e.count ?? ""} item${e.count === 1 ? "" : "s"}.`,
-            cancelled: "Cancelled. Nothing was deleted.",
-            button_required: "I couldn't confirm that. Please use the Confirm or Cancel button on screen.",
-            changed: "The list changed. Please review it on screen and use the button.",
-            invalid: "That answer no longer counts. Nothing was deleted.",
-            discarded: "The card was closed, so that answer was ignored. Nothing was deleted.",
-          }[e.result];
-          if (e.via === "typed" || e.result !== "discarded") {
-            setNotes((n) => [...n, { id: nid(), kind: "answer", text, heard: e.heard, via: e.via }]);
-          }
-          if (e.result === "deleted") showUndo(e.undo_id, `Forgot ${e.count} item${e.count === 1 ? "" : "s"}`);
-          return true;
-        }
         case "memory_undo":
           showUndo(e.undo_id, e.label, e.expires_in);
           return true;
@@ -168,7 +143,7 @@ export function useMemory(send: (p: Record<string, unknown>) => boolean) {
   // ---------------------------------------------------------------- actions
   const fail = (err: unknown) => setError(err instanceof Error ? err.message : String(err));
 
-  const updatePrefs = useCallback(async (patch: Partial<MemoryPrefs> & { voice_confirm_acknowledged?: boolean }) => {
+  const updatePrefs = useCallback(async (patch: Partial<MemoryPrefs>) => {
     try {
       setPrefs(await memoryApi.updateSettings(patch));
       setError(null);
@@ -200,13 +175,12 @@ export function useMemory(send: (p: Record<string, unknown>) => boolean) {
       patchCard(id, {
         status: reason === "expired" ? "expired" : "closed",
         message: err instanceof Error ? err.message : "This confirmation is no longer valid. Nothing was deleted.",
-        voice: null,
       });
     }
   }, [addCard, patchCard, showUndo]);
 
   const cancelCard = useCallback(async (id: string) => {
-    patchCard(id, { status: "cancelled", message: "Cancelled. Nothing was deleted.", voice: null });
+    patchCard(id, { status: "cancelled", message: "Cancelled. Nothing was deleted." });
     try {
       await memoryApi.cancel(id);
     } catch {
@@ -219,8 +193,6 @@ export function useMemory(send: (p: Record<string, unknown>) => boolean) {
       const { [id]: _gone, ...rest } = cs;
       return rest;
     });
-    delete visibleRef.current[id];
-    delete sentVisibleRef.current[id];
   }, []);
 
   /** Ask to delete (panel). The card does the confirming. */
@@ -267,23 +239,7 @@ export function useMemory(send: (p: Record<string, unknown>) => boolean) {
     }
   }, [showUndo]);
 
-  /**
-   * A card instance (in the chat or the panel) reports whether it is really on
-   * screen. The backend hears one aggregate per request: visible if any
-   * instance is, and only when that changes.
-   */
-  const reportVisible = useCallback((requestId: string, instance: string, visible: boolean | null) => {
-    const per = (visibleRef.current[requestId] ??= {});
-    if (visible === null) delete per[instance];
-    else per[instance] = visible;
-    const any = Object.values(per).some(Boolean);
-    if (sentVisibleRef.current[requestId] !== any) {
-      sentVisibleRef.current[requestId] = any;
-      send({ type: "forget_card_visible", request_id: requestId, visible: any });
-    }
-  }, [send]);
-
-  /** Switching or leaving the session closes its chat cards (section 4.5f). */
+  /** Switching or leaving the session closes its chat cards (section 4.5c). */
   const leaveConversation = useCallback(() => {
     setNotes([]);
     setCards((cs) => {
@@ -299,7 +255,7 @@ export function useMemory(send: (p: Record<string, unknown>) => boolean) {
   return {
     prefs, loaded, counts, cards, notes, undo, version, error, setError,
     handleEvent, updatePrefs, confirmCard, cancelCard, dismissCard, requestForget, runUndo,
-    keepProposal, discardProposal, reportVisible, leaveConversation, refresh,
+    keepProposal, discardProposal, leaveConversation, refresh,
   };
 }
 

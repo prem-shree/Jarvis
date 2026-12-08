@@ -135,7 +135,7 @@ export function App() {
     },
     [send],
   );
-  const memory = useMemory(send);
+  const memory = useMemory();
   memoryRef.current = memory;
   const voice = useVoice({ link, send, sendBinary, onFinalTranscript: (text) => sendChat(text, "voice") });
   voiceRef.current = voice;
@@ -309,7 +309,7 @@ export function App() {
           />
         </aside>
       </main>
-      {settingsOpen && <VoiceSettings voice={voice} memory={memory} onClose={() => setSettingsOpen(false)} />}
+      {settingsOpen && <VoiceSettings voice={voice} onClose={() => setSettingsOpen(false)} />}
       {memoryOpen && <MemoryPanel memory={memory} onClose={() => setMemoryOpen(false)} />}
       <UndoBar memory={memory} />
       {diagOpen && <VoiceDiagnostics voice={voice} onClose={() => setDiagOpen(false)} />}

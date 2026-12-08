@@ -97,7 +97,7 @@ With a GPU, `small.en` is affordable and more accurate.
 | Delete a session | Hover it and click **×**, then confirm |
 | **Memory** | The **Memory off/on** chip in the header, or `Ctrl+Shift+Y`. The first time, an explanation card offers **Turn memory on**. |
 | Remember / forget | *"Remember that I take my coffee black."* (saved, with Undo) · *"Forget everything about Priya."* (a card lists every match; nothing is deleted until you press **Forget N**, then Undo for 10 s) |
-| Spoken confirmation of deletions | Off by default. Voice → Settings → *Allow spoken confirmation of deletions*, after an explanation. It is **not** identity verification; the button always works and is the reliable way. |
+| Confirming a deletion | Only the card's **Forget N** button (and typing `FORGET` for *Forget everything*). Saying or typing "yes" never deletes anything. |
 
 **HUD states:** *Standing by* · *Say "Hey JARVIS"* (amber: mic open, waiting for the wake word) · *Listening* (mic open, taking a request) · *Hearing you* (speech detected; mint glow) · *Processing / Analysing / Responding* · *Speaking*. The waveform and core react to the real microphone signal and to JARVIS's own voice.
 
@@ -109,7 +109,7 @@ With a GPU, `small.en` is affordable and more accurate.
 - The microphone is **off on every start** and only turns on when you click. The exception is the opt-in *Listen for the wake word as soon as JARVIS opens*, which is off by default and logged when used. While it's open you'll see a red **MIC LIVE** chip, a red mic button and a LIVE badge, plus the browser's own recording indicator. Every mic on/off event is recorded in the activity log.
 - **While waiting for the wake word**, audio is turned into features for the detector and dropped about 2 s later. Nothing is transcribed, stored or sent. Whisper runs only when the detector fires, to confirm the phrase. An unconfirmed detection is logged without any of the words heard.
 - Raw audio is held in memory only while an utterance is transcribed, then discarded. **Keep recordings** (off by default) saves each recognised utterance as a WAV file in `data/recordings/`. Turning it on or off is logged.
-- **Memory is off by default** and stored only in `data/jarvis.db`. While on, only the memories relevant to a request are sent with it, plus summary requests to the summary model. Turning it off stops retrieval, saving, suggestions and summaries, and deletes nothing. Memory text is passed to Claude as data, never as instructions, and Claude can never confirm a deletion: only your click (or, if you enable it, a spoken answer under strict rules) can. Passwords, keys and card numbers are refused on every write and redacted from summaries.
+- **Memory is off by default** and stored only in `data/jarvis.db`. While on, only the memories relevant to a request are sent with it, plus summary requests to the summary model. Turning it off stops retrieval, saving, suggestions and summaries, and deletes nothing. Memory text is passed to Claude as data, never as instructions. Only your click on the card's button can confirm a deletion: not Claude, not anything said aloud, not a chat message. Passwords, keys and card numbers are refused on every write and redacted from summaries.
 
 ## Configuration (`.env`)
 
@@ -159,14 +159,14 @@ python scripts/doctor.py --live-summaries              # summary-accuracy set ag
 cd backend && ../.venv/bin/python -m pytest -q        # 430+ tests: Phases 1-4 (real models when downloaded)
 cd frontend && npm run typecheck
 node e2e/voice.e2e.cjs                                 # real browser, real speech models (see below)
-node e2e/memory.e2e.cjs                                # memory UI, forget cards, spoken confirmation
+node e2e/memory.e2e.cjs                                # memory UI, forget cards, button-only deletion
 ```
 
 - **Backend suite.** It uses a scripted stand-in for Claude, so it needs no API key. Voice tests run in two layers:
   - fast fakes, covering segmentation, barge-in, failures, reconnection, settings and retention;
   - the **real** Silero, Whisper and Piper models: real speech in, transcript, chat, then synthesised audio out over the WebSocket. These skip automatically if the models aren't downloaded.
 - Wake-word tests check the detector against the reference openWakeWord implementation's numbers, real "Hey JARVIS" speech, near-misses ("Hey Travis") that must never reach Claude, the self-trigger guard, the follow-up window and re-arming. The GPU tests cover device selection and a crashing CUDA self-test.
-- **Memory tests** cover the Gatekeeper (your words decide; Claude can't approve deletions), confirmed forget and undo, the credential filter, relevance-only retrieval, summaries, and spoken confirmation, including real-model fixtures for a second speaker, TV audio and self-echo. `e2e/memory.e2e.cjs` (14 scenarios) drives the memory UI and spoken confirmation end to end in a real browser.
+- **Memory tests** cover the Gatekeeper (your words decide; Claude can't approve deletions), confirmed forget and undo, the credential filter, relevance-only retrieval and summaries. Regression tests prove that nothing spoken or typed in the chat can approve a deletion: through fakes, the real speech models (including a second voice speaking over yours) and the browser. `e2e/memory.e2e.cjs` (14 scenarios) drives the memory UI end to end in a real browser.
 - **Browser E2E** (`e2e/voice.e2e.cjs`, 13 scenarios). It launches Chromium with a fake capture device that plays Piper-rendered speech into `getUserMedia`, so the whole chain runs for real: AudioWorklet capture, VAD, Whisper, chat, Piper and Web Audio playback, including barge-in. It also covers permission and device failures, settings persistence across reloads, and backend restart and recovery. It needs the [`playwright`](https://playwright.dev) package with Chromium (`npm i -g playwright && npx playwright install chromium`), and the UI built first.
 
 ## Project layout
@@ -196,9 +196,8 @@ backend/
     storage/db.py        SQLite
     memory/              Phase 4: store + revisions (store.py), Gatekeeper (gate.py), intent rules (intent.py),
                          retrieval (context.py), forget requests (forget.py), credential filter (secrets.py),
-                         spoken-confirmation safeguards (voice_confirm.py), summaries (summariser.py)
-    api/memory.py        memory REST API
-    api/answers.py       answers to a forget card (typed or spoken), by fixed rules
+                         spoken count for a deletion card (card_prompt.py), summaries (summariser.py)
+    api/memory.py        memory REST API (the only way to confirm a deletion)
   tests/
 frontend/
   public/mic-processor.js          AudioWorklet: mic → 16 kHz int16 frames

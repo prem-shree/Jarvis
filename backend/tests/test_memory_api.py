@@ -35,7 +35,7 @@ def activity_text(client):
 
 def test_memory_is_off_by_default_and_manual_add_is_refused(client):
     prefs = client.get("/api/memory/settings").json()
-    assert prefs["enabled"] is False and prefs["voice_confirm_deletions"] is False and prefs["intro_seen"] is False
+    assert prefs["enabled"] is False and prefs["intro_seen"] is False
     r = client.post("/api/memory", json={"content": "Likes jazz."})
     assert r.status_code == 409 and "switched off" in r.json()["detail"]
     assert client.get("/api/memory").json()["counts"]["active"] == 0
@@ -189,15 +189,13 @@ def test_proposals_approve_and_discard(client):
     assert client.patch(f"/api/memory/{q['id']}", json={"status": "active"}).status_code == 422
 
 
-def test_voice_confirmation_needs_the_explanation_dialog(client):
-    r = client.put("/api/memory/settings", json={"voice_confirm_deletions": True})
-    assert r.status_code == 403
-    assert client.get("/api/memory/settings").json()["voice_confirm_deletions"] is False
-    r = client.put("/api/memory/settings", json={"voice_confirm_deletions": True, "voice_confirm_acknowledged": True})
-    assert r.status_code == 200 and r.json()["voice_confirm_deletions"] is True
-    client.put("/api/memory/settings", json={"voice_confirm_deletions": False})
-    log = activity_text(client)
-    assert "voice confirmation enabled not identity verification" in log and "voice confirmation disabled" in log
+def test_spoken_confirmation_setting_no_longer_exists(client):
+    """Removed in revision 5: the setting can't be set, by any name."""
+    assert "voice_confirm_deletions" not in client.get("/api/memory/settings").json()
+    for body in ({"voice_confirm_deletions": True},
+                 {"voice_confirm_deletions": True, "voice_confirm_acknowledged": True}):
+        assert client.put("/api/memory/settings", json=body).status_code == 422
+    assert "voice_confirm_deletions" not in client.get("/api/memory/settings").json()
 
 
 def test_turning_memory_off_closes_open_confirmations(client):

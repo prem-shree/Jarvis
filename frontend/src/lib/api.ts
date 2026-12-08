@@ -71,7 +71,7 @@ export const memoryApi = {
   deleteSummary: (conversationId: string) =>
     request<{ deleted: string; undo_id: string }>(`/api/memory/summaries/${encodeURIComponent(conversationId)}`, json("DELETE")),
   settings: () => request<MemoryPrefs>("/api/memory/settings"),
-  updateSettings: (patch: Partial<MemoryPrefs> & { voice_confirm_acknowledged?: boolean }) =>
+  updateSettings: (patch: Partial<MemoryPrefs>) =>
     request<MemoryPrefs>("/api/memory/settings", json("PUT", patch)),
   exportUrl: (opts: { revisions?: boolean } = {}) => `/api/memory/export?revisions=${opts.revisions ? "true" : "false"}`,
 };

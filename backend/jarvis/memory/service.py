@@ -15,17 +15,13 @@ from typing import Any
 from jarvis.core.activity import ActivityLogger
 from jarvis.core.events import EventBus
 from jarvis.memory.forget import ForgetManager
-from jarvis.memory.prefs import SETTINGS_KEY, MemoryPrefs, MemoryPrefsPatch
+from jarvis.memory.prefs import REMOVED_KEYS, SETTINGS_KEY, MemoryPrefs, MemoryPrefsPatch
 from jarvis.memory.store import MemoryRefused, MemoryStore
 from jarvis.storage.db import AsyncDatabase, Database
 
 log = logging.getLogger("jarvis.memory")
 
 SWEEP_EVERY_S = 15.0
-
-
-class PrefsRefused(ValueError):
-    pass
 
 
 class MemoryService:
@@ -40,11 +36,18 @@ class MemoryService:
 
     async def load(self) -> None:
         stored = await self.adb.get_setting(SETTINGS_KEY, None)
+        removed = {k: stored.pop(k) for k in REMOVED_KEYS if isinstance(stored, dict) and k in stored}
         try:
             self.prefs = MemoryPrefs(**(stored or {}))
         except ValueError:
             log.warning("invalid memory_prefs in the database; using defaults (memory off)")
             self.prefs = MemoryPrefs()
+        if removed:
+            # Settings from an earlier version: spoken confirmation of deletions no longer exists.
+            await self.adb.set_setting(SETTINGS_KEY, self.prefs.model_dump())
+            if removed.get("voice_confirm_deletions"):
+                await self.activity.record("memory", "spoken confirmation removed",
+                                           "deletions are confirmed only with the on-screen button")
         self._sweeper = asyncio.create_task(self._sweep_loop())
 
     async def close(self) -> None:
@@ -69,11 +72,6 @@ class MemoryService:
 
     async def update_prefs(self, patch: MemoryPrefsPatch) -> MemoryPrefs:
         changes = patch.model_dump(exclude_none=True)
-        ack = changes.pop("voice_confirm_acknowledged", None)
-        if changes.get("voice_confirm_deletions") and not self.prefs.voice_confirm_deletions and ack is not True:
-            # Only the explanation dialog (which states this is not identity
-            # verification) may turn spoken confirmation on.
-            raise PrefsRefused("Spoken confirmation can only be enabled from its explanation dialog.")
         before = self.prefs
         self.prefs = before.model_copy(update=changes)
         await self.adb.set_setting(SETTINGS_KEY, self.prefs.model_dump())
@@ -81,19 +79,9 @@ class MemoryService:
             await self.activity.record("memory", "memory enabled" if self.prefs.enabled else "memory disabled",
                                        "" if self.prefs.enabled else "nothing deleted")
             if not self.prefs.enabled:
-                # Section 4.5f: turning memory off closes any open confirmation card.
+                # Section 4.5c: turning memory off closes any open confirmation card.
                 await self.forget.cancel_where(lambda r: True, "memory_off")
-        if self.prefs.voice_confirm_deletions != before.voice_confirm_deletions:
-            await self.activity.record(
-                "memory", "voice confirmation enabled" if self.prefs.voice_confirm_deletions
-                else "voice confirmation disabled",
-                "not identity verification; the on-screen button stays available"
-                if self.prefs.voice_confirm_deletions else "on-screen button only")
-            if not self.prefs.voice_confirm_deletions:
-                for req in list(self.forget.requests.values()):
-                    if req.voice is not None:
-                        req.voice.close("disabled")
-        other = [k for k in changes if k not in ("enabled", "voice_confirm_deletions")
+        other = [k for k in changes if k != "enabled"
                  and getattr(before, k) != getattr(self.prefs, k)]
         if other:
             await self.activity.record("settings", "memory settings updated", ", ".join(other))

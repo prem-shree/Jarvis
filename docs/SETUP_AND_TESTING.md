@@ -294,11 +294,11 @@ Work through these in order. Each step says what you should see. Watch the **Act
 8. Start a new session (**+ New**). **Expect:** the previous one appears under Memory → **Summaries** within a minute.
 9. Turn memory off in the panel. **Expect:** nothing is deleted, and the panel still shows, edits, exports and deletes.
 
-Spoken confirmation of deletions stays **off** unless you enable it in Voice settings; see [VALIDATION.md](VALIDATION.md) step 7f before doing so.
+Deletions are confirmed **only** with the card's button. Saying or typing "yes" in the chat never deletes anything.
 
 ### Full hardware validation
 
-To validate the GPU, wake-word accuracy, false activations through speakers, latency, privacy, auto-start, memory and spoken confirmation on this laptop, see **[VALIDATION.md](VALIDATION.md)**. It uses the **Voice → Test** panel (live wake-word score, counts and timings) and gives a pass mark for each step.
+To validate the GPU, wake-word accuracy, false activations through speakers, latency, privacy, auto-start, and memory on this laptop, see **[VALIDATION.md](VALIDATION.md)**. It uses the **Voice → Test** panel (live wake-word score, counts and timings) and gives a pass mark for each step.
 
 ### G. Automated tests (optional, for development)
 
@@ -307,7 +307,7 @@ cd backend; ..\.venv\Scripts\python -m pytest -q; cd ..            # 430+ tests,
 cd frontend; npm run typecheck; cd ..
 npm i -g playwright; npx playwright install chromium
 node e2e\voice.e2e.cjs                                              # 13 real-browser voice scenarios
-node e2e\memory.e2e.cjs                                             # 14 memory scenarios (UI, forget cards, spoken confirmation)
+node e2e\memory.e2e.cjs                                             # 14 memory scenarios (UI, forget cards, button-only deletion)
 ```
 
 ## 9. Troubleshooting

@@ -72,7 +72,6 @@ class SegmentEvent:
     kind: str                         # "start" | "end"
     audio: np.ndarray | None = None   # float32 utterance on "end"
     reason: str = ""                  # "silence" | "max_length"
-    tail_dropped: int = 0             # trailing silent frames not included in audio
 
 
 class Segmenter:
@@ -137,4 +136,4 @@ class Segmenter:
         self.in_speech = False
         self._utt = []
         self._speech_run = self._silence_run = 0
-        return SegmentEvent("end", audio, reason, keep_tail)
+        return SegmentEvent("end", audio, reason)

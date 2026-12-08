@@ -17,15 +17,12 @@ import struct
 import time
 import wave
 from collections.abc import Awaitable, Callable
-from collections import deque
-from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-from jarvis.voice import features
 from jarvis.voice.engines import VoiceEngines
 from jarvis.voice.stt import STTUnavailable
 from jarvis.voice.text import SentenceChunker
@@ -138,39 +135,6 @@ def contains_wake_phrase(text: str, keywords: list[str]) -> bool:
     return bool(keywords) and strip_wake_phrase(text, keywords, search_words=12) != text.strip()
 
 
-FRAME_LOG_S = 40.0                # per-frame VAD history kept for answer checks
-QUIET_BEFORE_S = 2.0
-
-
-@dataclass
-class UtteranceFacts:
-    """What the pipeline saw of one utterance (for spoken-confirmation checks)."""
-    start_clock: int                 # audio clock (samples) of the first utterance frame
-    duration_s: float
-    speech_runs: int
-    overlapped_playback: bool        # any frame during JARVIS's audio or its echo tail
-    prior_speech_frames: int         # speech-like frames in the 2 s before, while JARVIS was silent
-    prior_coverage: float            # share of those non-playback frames the VAD assessed
-    probs: list[float]
-
-
-class AnswerHook:
-    """Interface the session gives the Listener to route a card answer.
-
-    handle() returns NOT_MINE (not an answer: the normal path runs), None
-    (consumed as an answer) or text (the answer window closed because this
-    was a different request: deliver this transcript as usual).
-    """
-
-    NOT_MINE: Any = object()
-
-    def claim(self, utterance: int, start_clock: int) -> bool:  # pragma: no cover - interface
-        return False
-
-    async def handle(self, utterance: int, audio: np.ndarray, facts: UtteranceFacts) -> str | None:  # pragma: no cover
-        return AnswerHook.NOT_MINE
-
-
 class Listener:
     """Microphone audio of one connection -> transcripts.
 
@@ -227,14 +191,6 @@ class Listener:
         self._monitor_peak = 0.0
         self._monitor_steps = 0
         self.last_speech_end: float | None = None   # monotonic time, for latency figures
-        # Audio clock for every mode, and a short per-frame history:
-        # (clock at frame end, VAD probability or None if not assessed, JARVIS audible).
-        self.audio_clock = 0
-        self._last_play_clock = -10 ** 9
-        self._frames: deque[tuple[int, float | None, bool]] = deque(maxlen=int(FRAME_LOG_S * SAMPLE_RATE / FRAME))
-        self._facts: dict[int, UtteranceFacts] = {}
-        self.answer_hook: AnswerHook | None = None
-        self.last_reference: tuple[float | None, float | None] | None = None   # loudness, pitch
 
     @property
     def strict(self) -> bool:
@@ -373,9 +329,6 @@ class Listener:
             return  # malformed or oversized frame: ignore
         pcm = np.frombuffer(data, dtype="<i2")
         samples = pcm.astype(np.float32) / 32768.0
-        self.audio_clock += len(pcm)
-        if self.playing:
-            self._last_play_clock = self.audio_clock
         if self.mode == "manual":
             await self._segment(samples)
             return
@@ -501,8 +454,6 @@ class Listener:
             # Speech can't interrupt JARVIS: ignore it rather than queue it up.
             if self.segmenter.in_speech:
                 self.segmenter.reset()
-            for i in range(0, len(samples) // FRAME):
-                self._log_frame(self.audio_clock - len(samples) + (i + 1) * FRAME, None)
             self._rest = np.zeros(0, dtype=np.float32)
             return
         buf = np.concatenate([self._rest, samples]) if len(self._rest) else samples
@@ -510,9 +461,7 @@ class Listener:
         self._rest = buf[n:].copy()
         for i in range(0, n, FRAME):
             frame = buf[i:i + FRAME]
-            prob = self._vad.prob(frame)
-            self._log_frame(self.audio_clock - (len(buf) - (i + FRAME)), prob)
-            event = self.segmenter.push(frame, prob)
+            event = self.segmenter.push(frame, self._vad.prob(frame))
             if event is None:
                 if self.segmenter.in_speech:
                     self._maybe_interim()
@@ -520,10 +469,6 @@ class Listener:
             if event.kind == "start":
                 self._utterance += 1
                 self._last_interim = time.monotonic()
-                if self.answer_hook is not None:
-                    n_utt = len(self.segmenter.utterance_audio()) // FRAME
-                    start = self._frames[-1][0] - n_utt * FRAME if self._frames else self.audio_clock
-                    self.answer_hook.claim(self._utterance, start)
                 await self.send({"type": "vad", "event": "speech_start", "utterance": self._utterance})
                 await self.on_speech_start()
             elif event.kind == "end":
@@ -533,36 +478,9 @@ class Listener:
                 await self.send({"type": "vad", "event": "speech_end", "utterance": self._utterance,
                                  "reason": event.reason})
                 self._pending_finals += 1
-                self._facts[self._utterance] = self._utterance_facts(event)
                 self._spawn(self._final(self._utterance, event.audio))
             if not self.active:
                 return
-
-    def _log_frame(self, clock: int, prob: float | None) -> None:
-        audible = self.playing or clock - self._last_play_clock < PLAYBACK_GUARD_TAIL_S * SAMPLE_RATE
-        self._frames.append((clock, prob, audible))
-
-    def _utterance_facts(self, event) -> UtteranceFacts:
-        n = len(event.audio) // FRAME
-        frames = list(self._frames)
-        end = len(frames) - event.tail_dropped
-        utt = frames[max(0, end - n):end]
-        start_clock = (utt[0][0] - FRAME) if utt else self.audio_clock
-        before = [f for f in frames[:max(0, end - n)]
-                  if start_clock - QUIET_BEFORE_S * SAMPLE_RATE <= f[0] - FRAME < start_clock]
-        expected = int(QUIET_BEFORE_S * SAMPLE_RATE / FRAME)
-        audible = sum(1 for f in before if f[2])
-        quiet_needed = max(0, expected - audible)
-        assessed = sum(1 for f in before if not f[2] and f[1] is not None)
-        probs = [f[1] if f[1] is not None else 0.0 for f in utt]
-        return UtteranceFacts(
-            start_clock=start_clock,
-            duration_s=len(event.audio) / SAMPLE_RATE,
-            speech_runs=features.speech_runs(probs),
-            overlapped_playback=any(f[2] for f in utt),
-            prior_speech_frames=sum(1 for f in before if not f[2] and (f[1] or 0.0) >= 0.5),
-            prior_coverage=1.0 if quiet_needed == 0 else min(1.0, assessed / quiet_needed),
-            probs=probs)
 
     def _spawn(self, coro) -> asyncio.Task:
         task = asyncio.create_task(coro)
@@ -602,34 +520,15 @@ class Listener:
             await self.send({"type": "transcript", "utterance": utt, "text": text, "final": False})
 
     async def _final(self, utt: int, audio: np.ndarray) -> None:
-        facts = self._facts.pop(utt, None)
         try:
-            known: str | None = None
-            hook = self.answer_hook
-            if hook is not None and facts is not None and utt > self._discard_through:
-                try:
-                    passed = await hook.handle(utt, audio, facts)
-                except Exception:
-                    log.exception("answer handling failed")
-                    passed = AnswerHook.NOT_MINE
-                if passed is None:
-                    # Consumed as an answer to a confirmation card: never a chat turn.
-                    await self.send({"type": "transcript", "utterance": utt, "text": "", "final": True,
-                                     "answer": True})
-                    return
-                if passed is not AnswerHook.NOT_MINE:
-                    known = passed
             t0 = time.monotonic()
-            if known is not None:
-                text = known
-            else:
-                try:
-                    text = await asyncio.to_thread(self.engines.stt.transcribe, audio, True)
-                except Exception as exc:
-                    log.exception("transcription failed")
-                    await self.send({"type": "voice_error", "component": "stt",
-                                     "message": f"Transcription failed: {exc}"})
-                    text = ""
+            try:
+                text = await asyncio.to_thread(self.engines.stt.transcribe, audio, True)
+            except Exception as exc:
+                log.exception("transcription failed")
+                await self.send({"type": "voice_error", "component": "stt",
+                                 "message": f"Transcription failed: {exc}"})
+                text = ""
             stt_ms = round((time.monotonic() - t0) * 1000)
             if utt == self._wake_utterance and self._verify_task is not None:
                 # Don't let a request out before the wake itself is confirmed.
@@ -654,12 +553,6 @@ class Listener:
                     # keep listening for the request.
                     self._awake_until = self._clock + int(WAKE_LISTEN_S * SAMPLE_RATE)
                     self._wake_utterance = self._utterance + 1
-            if text and facts is not None:
-                # Loudness and pitch of the request, for the coarse consistency
-                # check on a later spoken answer (not speaker identification).
-                with contextlib.suppress(Exception):
-                    self.last_reference = await asyncio.to_thread(
-                        lambda: (features.loudness_db(audio, facts.probs), features.pitch_hz(audio)))
             await self.send({"type": "transcript", "utterance": utt, "text": text, "final": True,
                              "stt_ms": stt_ms,
                              "audio_ms": round(len(audio) / SAMPLE_RATE * 1000)})
@@ -688,8 +581,6 @@ class Speaker:
         self.fed_any = False
         self._wake_re: re.Pattern | None = None
         self.mentions_wake = False   # this reply says the wake word (self-trigger guard)
-        self.finished_id = 0         # last speech that played to its end (all audio sent)
-        self.stopped_id = 0          # last speech that was stopped part-way
 
     @property
     def active(self) -> bool:
@@ -739,8 +630,6 @@ class Speaker:
         self._queue = None
         self._chunker = None
         running = worker is not None and not worker.done()
-        if running:
-            self.stopped_id = self._speech_id
         if worker is not None:
             worker.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
@@ -769,7 +658,6 @@ class Speaker:
                 for pcm in chunks:
                     for i in range(0, len(pcm), TTS_CHUNK_BYTES):
                         await self.send_bytes(header + pcm[i:i + TTS_CHUNK_BYTES])
-            self.finished_id = speech_id     # before tts_end, which the client answers
             if started:
                 await self.send_json({"type": "tts_end", "speech_id": speech_id})
         except TTSUnavailable as exc:

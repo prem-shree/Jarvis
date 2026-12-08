@@ -102,14 +102,14 @@ class LLMService:
             raise LLMUnavailable(self._init_error or "LLM client unavailable")
         return self._client
 
-    def request_params(self, history: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    def request_params(self, history: Sequence[dict[str, Any]], spoken: bool = False) -> dict[str, Any]:
         s = self.settings
         messages = build_messages(history)
         if not messages:
             raise ValueError("conversation has no user message")
         # Per-turn context goes in a trailing system message so the persona
         # and history prefix stay cacheable.
-        messages.append({"role": "system", "content": build_context_note()})
+        messages.append({"role": "system", "content": build_context_note(spoken=spoken)})
         params: dict[str, Any] = {
             "model": s.model,
             "max_tokens": s.max_tokens,
@@ -124,13 +124,13 @@ class LLMService:
             params["fallbacks"] = "default"
         return params
 
-    async def stream_reply(self, history: Sequence[dict[str, Any]]) -> AsyncIterator[LLMEvent]:
+    async def stream_reply(self, history: Sequence[dict[str, Any]], spoken: bool = False) -> AsyncIterator[LLMEvent]:
         """Yield thinking/delta events, then exactly one ``done`` event.
 
         Raises ``LLMUnavailable`` with a user-safe message on API failure.
         Cancelling the consuming task closes the HTTP stream.
         """
-        params = self.request_params(history)
+        params = self.request_params(history, spoken=spoken)
         client = self.client
         stream_fn = client.beta.messages.stream if "betas" in params else client.messages.stream
         try:

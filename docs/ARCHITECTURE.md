@@ -2,7 +2,7 @@
 
 ## Goals that drive the design
 
-1. **Local first.** The backend binds to `127.0.0.1`. Conversations, the activity log and (later) memory live in a SQLite file on your machine. Only the LLM call leaves the computer.
+1. **Local first.** The backend binds to `127.0.0.1`. Conversations, the activity log, settings and (later) memory live in a SQLite file on your machine. Speech recognition and synthesis run locally. Only the LLM call (the text of your request) leaves the computer.
 2. **Secrets stay server-side.** The API key is read from the environment by the Python process. The browser never receives it, and no endpoint returns it.
 3. **Modules behind narrow interfaces.** Each capability (reasoning, voice, memory, automation, web, monitoring) is a module the orchestrator calls. Transports such as WebSocket or the voice pipeline stay thin.
 4. **Honest capabilities.** The persona prompt lists what is online and what isn't, so JARVIS doesn't claim it did something it can't do.
@@ -13,26 +13,34 @@
 ```
 ┌──────────────────────────── Browser / desktop shell ────────────────────────────┐
 │ React HUD (Vite + TS)                                                           │
-│  ArcCore · Waveform · Chat · Sessions · Activity · Telemetry · Subsystems        │
-│        │  WebSocket /ws  (chat, cancel, streamed events, pushed activity)       │
-│        │  REST /api/*    (health, conversations, activity)                      │
+│  ArcCore · Waveform · Chat · Sessions · Activity · Telemetry · Voice · Settings  │
+│  MicCapture (getUserMedia + AudioWorklet → 16 kHz int16)                         │
+│  SpeechPlayer (Web Audio scheduling, gain, analyser)                             │
+│        │  WebSocket /ws  JSON control + binary audio (mic up, speech down)       │
+│        │  REST /api/*    (health, conversations, activity, voice status/settings)│
 └────────┼────────────────────────────────────────────────────────────────────────┘
          ▼
 ┌──────────────────────────── Python backend (FastAPI) ───────────────────────────┐
-│ api/ws.py ─── Session: one in-flight turn per connection, cancel = task.cancel()│
-│ api/rest.py                                                                     │
+│ api/ws.py ─── Session: one turn + one Listener + one Speaker per connection     │
+│ api/rest.py · api/voice.py                                                      │
 │      │                                                                          │
 │ brain/assistant.py ── turn lifecycle: persist → context → stream → persist → log│
-│      │                                                                          │
 │ brain/llm.py ──────── Anthropic SDK (AsyncAnthropic, streaming)                 │
 │ brain/persona.py ──── static persona (cacheable) + per-turn context note        │
+│                                                                                 │
+│ voice/session.py ──── Listener: PCM → VAD → utterance → Whisper → transcript    │
+│                       Speaker:  reply text → sentences → Piper → PCM            │
+│ voice/vad.py ──────── streaming Silero VAD + utterance segmenter                │
+│ voice/stt.py ──────── faster-whisper (CTranslate2, int8 CPU / fp16 GPU)         │
+│ voice/tts.py ──────── Piper voices (ONNX)                                       │
+│ voice/text.py ─────── markdown → speakable sentences (incremental)              │
+│ voice/engines.py ──── shared, lazily-loaded models + persisted voice prefs      │
+│                                                                                 │
 │ core/events.py ────── in-process pub/sub → pushed to every UI                   │
 │ core/activity.py ──── durable activity log + live push                          │
-│ storage/db.py ─────── SQLite (WAL): conversations, messages, activity_log       │
+│ storage/db.py ─────── SQLite (WAL): conversations, messages, activity, settings │
 │                                                                                 │
-│ Later phases plug in here:                                                      │
-│ voice/ (STT, TTS, wake word) · memory/ · tools/ (automation, files, web) ·       │
-│ monitor/ (psutil, GPU, sensors) · productivity/ (tasks, reminders, calendar)    │
+│ Later phases plug in here: wake word (Phase 3) · memory/ · tools/ · monitor/ …   │
 └─────────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -50,6 +58,85 @@
 6. The reply is saved with metadata (model, tokens, latency, time to first token), and the turn is written to the activity log.
 7. **Cancel** (`Esc` or Stop) cancels the task, which closes the HTTP stream to the API. The partial reply is saved and marked `interrupted`, so the next turn still has coherent context.
 
+## Voice pipeline (Phase 2)
+
+### Why the browser captures and plays audio
+
+Audio input and output happen in the browser (or, later, in the desktop shell's webview). The backend does the speech work. This was chosen over capturing audio in Python with PortAudio because:
+
+- **Echo cancellation.** `getUserMedia` provides the browser's acoustic echo canceller, noise suppression and automatic gain. This is what lets you talk over JARVIS on laptop speakers without its own voice triggering the microphone. PortAudio provides none of this.
+- **Visible consent.** The browser asks for microphone permission and shows its own "recording" indicator alongside JARVIS's. The page can't open the microphone without your action.
+- **Device selection and Windows support** work the same everywhere, with no native audio dependency to install.
+- The same path works unchanged when the UI is wrapped in Tauri (Phase 8).
+
+### Listening: microphone to transcript
+
+```
+mic ─getUserMedia(echoCancellation, noiseSuppression, AGC)─▶ AudioContext(16 kHz if possible)
+    ─▶ AudioWorklet (resample → int16, 512-sample/32 ms frames) ─▶ WebSocket binary
+    ─▶ Listener.feed ─▶ SileroVAD.prob(frame) ─▶ Segmenter ──start──▶ "vad speech_start"
+                                                         │         (barge-in if busy)
+                                                         ├─every 1 s─▶ Whisper (beam 1) ─▶ partial transcript
+                                                         └──end──▶ Whisper (beam 5) ─▶ final transcript
+UI: final transcript ─▶ {"type":"chat","source":"voice"} ─▶ the same Phase 1 turn pipeline
+```
+
+- **VAD:** Silero v6 ships inside faster-whisper, so no extra package is needed. It runs on onnxruntime in streaming mode: the LSTM state and 64 samples of context carry over between frames, at roughly 0.2 ms per frame on CPU.
+- **Segmenter** (pure logic, unit-tested):
+  - Speech starts after 128 ms above probability 0.5.
+  - It ends after `end_silence_ms` (default 700) below 0.35.
+  - 320 ms of pre-roll keeps word onsets.
+  - Utterances are capped at 30 s.
+  - **Strict mode** applies while JARVIS is replying or speaking: speech must last 256 ms at probability 0.65 before it counts. This resists residual echo and coughs.
+- **Whisper:** models load once per process, on first use, and a lock serialises inference. A live (interim) pass runs about every second while you speak, with greedy decoding; it is skipped if the previous pass is still running. The final pass uses beam 5. Two filters drop silent or garbage output: Whisper's own no-speech heuristics, and a list of phrases it commonly invents from noise ("thank you", "thanks for watching").
+- **The final transcript goes through the UI** as an ordinary chat message (`source: "voice"`). This means:
+  - the active conversation, the orchestrator, persistence and the activity log are all reused unchanged;
+  - the UI stays the single authority on which session you're in;
+  - voice turns are tagged `meta.source = "voice"`, and the per-turn context note asks Claude for short, plain spoken answers.
+
+### Speaking: reply text to audio
+
+```
+LLM deltas ─▶ Speaker.feed ─▶ SentenceChunker (code blocks → "I've put the code on screen",
+             tables → "The table is on screen", markdown/URLs stripped)
+          ─▶ queue ─▶ Piper (worker thread, one sentence at a time) ─▶ WS binary [uint32 speech_id | int16 PCM]
+          ─▶ SpeechPlayer: AudioBufferSourceNodes scheduled back to back → gain → analyser → <audio>
+```
+
+Speech starts as soon as the **first sentence** has streamed from Claude and been synthesised, typically 50–150 ms of Piper time on CPU. Later sentences are synthesised while earlier ones play. Speed maps to Piper's `length_scale`. Volume is a client-side gain, so it changes instantly with no re-synthesis.
+
+**When replies are spoken:** replies to voice requests by default (`speak_replies`), and replies to typed messages only if `speak_typed` is on.
+
+### Interruption (barge-in)
+
+Interruption uses the Phase 1 cancellation path rather than a new one:
+
+1. You start talking while JARVIS is busy, meaning a turn is running, or the Speaker is synthesising, or the UI reports `playback: active`. The Segmenter confirms speech (strict mode).
+2. The server sends `vad speech_start`. **The UI stops playback immediately**, without waiting for anything else.
+3. The server cancels the turn task (`_cancel_turn`, as in Phase 1, so the partial reply is saved and marked *interrupted*), stops the Speaker (`tts_stop`), and logs `barge-in`.
+4. Your utterance continues to be recorded. When it ends, its transcript becomes the next turn.
+
+Audio chunks carry a `speech_id`, so chunks still in flight from a cancelled reply are discarded by the player. Typing a message, pressing **Stop** or **Esc**, or sending a new voice request also stops speech.
+
+### Failure handling
+
+| Failure | Behaviour |
+|---|---|
+| Permission denied, no device, device busy, unsupported browser | The UI classifies the `getUserMedia` error and shows a specific message. The mic stays off and the backend is never told it was on. |
+| Saved mic unplugged or missing | Falls back to the system default, with a notice. If the device disappears while live, the mic turns off with an error. |
+| Whisper model not installed or fails to load | `voice_error{component:"stt"}` carries the fix (`python scripts/download_models.py`). The mic is released, and the Subsystems panel shows NO MODEL. Text chat keeps working. |
+| No Piper voice, or a broken voice file | `voice_error{component:"tts"}` is shown as a notice. Replies still appear as text. |
+| Backend restarts or the link drops | The mic goes to **paused**: the device stays open but nothing is sent, and the indicator shows "Mic paused". On reconnect the UI sends `voice_start` again and listening resumes. |
+| Malformed audio (odd length, larger than 64 KB per frame) | Ignored. |
+
+### Privacy
+
+- Raw audio is held **in memory only** for the utterance being transcribed, then discarded.
+- Opt-in `retain_audio` writes a WAV file per recognised utterance to `data/recordings/` (git-ignored). Turning it on or off is written to the activity log.
+- The mic is **never** turned on automatically: it starts off on every page load and on every backend start. Turning it on or off is logged with the reason (user, or connection closed).
+- While the mic is open, the HUD shows a red **MIC LIVE** chip in the header, a red mic button, and a LIVE badge in the Voice panel. The browser shows its own recording indicator as well.
+- Speech models run from local files under `models/`. Network access happens only during the explicit `scripts/download_models.py` step; nothing is downloaded at runtime.
+
 ## WebSocket protocol
 
 | Direction | Type | Payload |
@@ -65,6 +152,18 @@
 | ← | `done` | the saved assistant message with `meta` |
 | ← | `cancelled` / `error` | — / user-safe `message` |
 | ← | `activity` | a new activity-log entry, pushed to every client |
+| → | `chat.source` | `"text"` (default) or `"voice"`: voice turns are spoken and use the spoken-style context note |
+| → | `voice_start` / `voice_stop` | `sample_rate` (must be 16000) / none |
+| → | *binary* | microphone PCM: 16 kHz, mono, int16 little-endian, 32 ms per frame |
+| → | `playback` | `active`: whether the UI is currently playing speech |
+| → | `tts_preview` / `tts_stop` | optional `text` / none |
+| ← | `voice_state` | `listening`, `loading` |
+| ← | `voice_error` | `component` (mic, stt, tts or vad), `message` |
+| ← | `vad` | `event` (speech_start or speech_end), `utterance` |
+| ← | `transcript` | `utterance`, `text`, `final` |
+| ← | `tts_start` / `tts_end` / `tts_stop` | `speech_id`; `tts_start` also carries `sample_rate` and `voice` |
+| ← | *binary* | `uint32` speech_id, then int16 PCM at `tts_start.sample_rate` |
+| ← | `voice_settings` | the new settings, broadcast to every connected UI after a change |
 
 ## Security model
 
@@ -76,6 +175,8 @@
 | Model output injecting markup | Replies render through `react-markdown`, which doesn't render raw HTML. Links open with `noopener`. |
 | Oversized or malformed input | 32k-character message cap. Message schemas are validated, and unknown message types are rejected. |
 | Destructive actions | Phase 1 has none except deleting a conversation, which needs confirmation in the UI and is logged. Phase 5 adds a confirmation gate (below). |
+| A website listening through your microphone | The microphone stream only goes to `/ws`, which is Origin-checked. Capture needs your click, and the browser's permission and indicator still apply. |
+| Retained or leaked audio | Audio is kept in memory only, per utterance. Retention is off by default; it is opt-in, logged, and stored locally. |
 
 ### Phase 5 confirmation gate (planned design)
 
@@ -90,16 +191,18 @@ Tools will declare a risk level: `read`, `safe-write` or `sensitive`. A sensitiv
 | Storage | SQLite (stdlib `sqlite3`, WAL, calls run in a worker thread) | Zero setup, a single file, and fast enough for one user. |
 | UI | React 19 + Vite + TypeScript, hand-written canvas animations | No heavy UI kit. The animations stay cheap, and `prefers-reduced-motion` is respected. |
 | Desktop shell (Phase 8) | **Tauri** (recommended) or pywebview | A native window and tray, a global hotkey, and a much smaller footprint than Electron. The UI already works from a single origin, so it wraps without changes. |
-| STT (Phase 2) | faster-whisper (local), browser Web Speech as a fallback | Accurate and private, and runs offline. |
-| TTS (Phase 2) | Piper (local, fast, natural), with optional cloud voices | Low latency, which matters for interruption. |
+| VAD (Phase 2) | Silero v6, the model bundled with faster-whisper, on onnxruntime | Accurate on noisy input, runs in under 1 ms per frame, adds no dependency. |
+| STT (Phase 2) | faster-whisper `base.en`, int8 on CPU (configurable: `small.en`, multilingual, or CUDA) | Accurate, private and offline. About 0.5 s to transcribe a sentence on CPU. |
+| TTS (Phase 2) | Piper 1.9 (`piper-tts`), default voice `en_GB-alan-medium` | Natural and very fast (30x real time on CPU), so speech starts quickly and stops instantly. |
+| Audio I/O (Phase 2) | Browser `getUserMedia`, AudioWorklet and Web Audio | Echo cancellation, permission UI, works on Windows without native audio dependencies (see above). |
 | Wake word (Phase 3) | openWakeWord ("hey jarvis" model available) | Runs locally and costs very little CPU. |
 | Monitoring (Phase 7) | psutil + NVML (pynvml) + LibreHardwareMonitor or lm-sensors | Covers Windows and Linux. |
 
 ## Phase roadmap
 
-1. **AI chatbot + HUD** (this phase): streaming chat, sessions, activity log, interruption.
-2. **Voice:** a `voice/` module with STT and TTS; the waveform is driven by real audio; mic toggle and voice, speed and volume settings.
-3. **Wake word + continuous conversation:** an always-on listener with barge-in (speech cancels the current reply through the existing cancel path).
+1. **AI chatbot + HUD** (done): streaming chat, sessions, activity log, interruption.
+2. **Voice** (done): local VAD, STT and TTS, continuous listening, barge-in, a live transcript, voice settings, and privacy controls.
+3. **Wake word:** openWakeWord ("hey jarvis") runs on the same 16 kHz stream the Listener already receives. Utterances are only acted on after the wake word, or within a follow-up window after a reply.
 4. **Persistent memory:** a `memory` table plus Claude's memory tool for preferences and facts, which the user can view and delete in the UI.
 5. **Computer control:** a tool-use agent loop (manual loop, so every call can be gated) over allow-listed tools, behind the confirmation gate.
 6. **Internet:** Claude server-side web search and web fetch tools, with citations shown in the UI.

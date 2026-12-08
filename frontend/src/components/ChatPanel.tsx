@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import type { MicState } from "../hooks/useVoice";
 import type { ChatMessage, CoreState } from "../lib/types";
 
 interface Props {
@@ -13,6 +14,11 @@ interface Props {
   canSend: boolean;
   onSend: (text: string) => void;
   onCancel: () => void;
+  micState: MicState;
+  onToggleMic: () => void;
+  /** Live (interim) transcription of what the user is saying. */
+  partial: string;
+  userSpeaking: boolean;
 }
 
 const SUGGESTIONS = [
@@ -33,16 +39,20 @@ function Markdown({ text }: { text: string }) {
   );
 }
 
-export function ChatPanel({ messages, streaming, state, adminTitle, error, canSend, onSend, onCancel }: Props) {
+export function ChatPanel({
+  messages, streaming, state, adminTitle, error, canSend, onSend, onCancel,
+  micState, onToggleMic, partial, userSpeaking,
+}: Props) {
   const [draft, setDraft] = useState("");
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  const busy = state === "processing" || state === "thinking" || state === "responding";
+  const busy = state === "processing" || state === "thinking" || state === "responding" || state === "speaking";
+  const micOpen = micState !== "off" && micState !== "error";
 
   useEffect(() => {
     const el = scrollRef.current;
     if (el) el.scrollTo({ top: el.scrollHeight, behavior: streaming ? "auto" : "smooth" });
-  }, [messages, streaming]);
+  }, [messages, streaming, partial, userSpeaking]);
 
   useEffect(() => inputRef.current?.focus(), []);
 
@@ -69,6 +79,7 @@ export function ChatPanel({ messages, streaming, state, adminTitle, error, canSe
         {messages.length === 0 && streaming === null && (
           <div className="welcome">
             <p className="welcome__line">Good to see you, {adminTitle}. Systems are standing by.</p>
+            <p className="welcome__hint">Type below, or switch on the microphone and just talk.</p>
             <div className="suggestions">
               {SUGGESTIONS.map((s) => (
                 <button key={s} className="btn btn--ghost" disabled={!canSend} onClick={() => onSend(s)}>
@@ -97,21 +108,41 @@ export function ChatPanel({ messages, streaming, state, adminTitle, error, canSe
             </div>
           </article>
         )}
+        {(userSpeaking || partial) && (
+          <article className="msg msg--user msg--live msg--partial" aria-label="Live transcription">
+            <header>{adminTitle} · live</header>
+            <div className="msg__body">
+              <p>{partial || <span className="thinking">Listening<span className="ellipsis" /></span>}</p>
+            </div>
+          </article>
+        )}
         {error && <div className="alert" role="alert">{error}</div>}
       </div>
 
       <div className="composer">
-        <button className="mic" disabled title="Voice input arrives in Phase 2" aria-label="Microphone (not yet available)">
+        <button
+          className={`mic mic--${micState} ${userSpeaking ? "mic--hearing" : ""}`}
+          onClick={onToggleMic}
+          aria-pressed={micOpen}
+          aria-label={micOpen ? "Turn microphone off" : "Turn microphone on"}
+          title={micOpen ? "Microphone ON: click to turn off" : "Turn on the microphone and talk"}
+        >
           <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
             <path fill="currentColor" d="M12 14a3 3 0 0 0 3-3V5a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2Z" />
-            <path stroke="currentColor" strokeWidth="2" d="M4 4l16 16" />
+            {!micOpen && <path stroke="currentColor" strokeWidth="2" d="M4 4l16 16" />}
           </svg>
         </button>
         <textarea
           ref={inputRef}
           value={draft}
           rows={1}
-          placeholder={canSend ? "Speak your mind… (Enter to send, Shift+Enter for a new line)" : "Waiting for backend link…"}
+          placeholder={
+            !canSend
+              ? "Waiting for backend link…"
+              : micOpen
+                ? "Listening: just talk, or type here…"
+                : "Speak your mind… (Enter to send, Shift+Enter for a new line)"
+          }
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={onKey}
           aria-label="Message JARVIS"

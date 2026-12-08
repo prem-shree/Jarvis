@@ -94,3 +94,15 @@ async def test_missing_credentials_with_real_sdk(monkeypatch):
     svc = LLMService(Settings(_env_file=None, anthropic_api_key=None))
     with pytest.raises(LLMUnavailable, match="ANTHROPIC_API_KEY"):
         await collect(svc, [{"role": "user", "content": "x"}])
+
+
+def test_spoken_turn_asks_for_speech_friendly_reply():
+    svc = make(FakeClient())
+    typed = svc.request_params([{"role": "user", "content": "hi"}])["messages"][-1]["content"]
+    spoken = svc.request_params([{"role": "user", "content": "hi"}], spoken=True)["messages"][-1]["content"]
+    assert "spoken" not in typed
+    assert "spoken" in spoken and "no markdown" in spoken
+    # The persona (cached prefix) is identical either way.
+    assert svc.request_params([{"role": "user", "content": "x"}])["system"] == svc.request_params(
+        [{"role": "user", "content": "x"}], spoken=True)["system"]
+    assert "Voice conversation" in svc.persona

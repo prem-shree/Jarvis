@@ -13,9 +13,11 @@ from datetime import datetime
 # claims to do something it cannot.
 CAPABILITIES_ONLINE = [
     "Text conversation with memory of the current conversation thread",
+    "Voice conversation: the administrator can speak to you (transcribed locally) and "
+    "your replies can be read aloud by a local voice; they can interrupt you by talking",
 ]
 CAPABILITIES_PENDING = [
-    "voice input and spoken replies",
+    "wake-word activation (\"Hey Jarvis\")",
     "long-term memory across conversations",
     "controlling applications, files, keyboard or mouse",
     "live web search and reading web pages",
@@ -58,9 +60,18 @@ say briefly that the capability isn't online yet and help in another way if you 
 Never invent results of actions you did not perform."""
 
 
-def build_context_note(now: datetime | None = None) -> str:
+SPOKEN_NOTE = (
+    " The administrator said this out loud and your reply will be spoken: answer in "
+    "short, natural spoken sentences (usually one to three), no markdown, lists, tables "
+    "or URLs unless they ask for detail. Speech recognition can mishear words; if the "
+    "request seems garbled, ask briefly instead of guessing."
+)
+
+
+def build_context_note(now: datetime | None = None, spoken: bool = False) -> str:
     now = now or datetime.now().astimezone()
-    return (
+    note = (
         "Context for this turn (from the system, not the user): local time is "
         f"{now.strftime('%A %d %B %Y, %H:%M')} ({now.tzname()})."
     )
+    return note + (SPOKEN_NOTE if spoken else "")

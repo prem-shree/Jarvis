@@ -5,16 +5,20 @@ import type { CoreState } from "../lib/types";
 interface Props {
   state: CoreState;
   energy: MutableRefObject<number>;
+  /** Live frequency data (mic or JARVIS's voice); null falls back to activity animation. */
+  spectrum?: () => Uint8Array | null;
 }
 
 /**
- * Symmetric bar waveform. In Phase 1 it is driven by response activity
- * (token flow); Phase 2 feeds it real microphone / speech amplitude.
+ * Symmetric bar waveform. Driven by real audio (microphone input or JARVIS's
+ * synthesised voice) when audio is flowing, otherwise by response activity.
  */
-export function Waveform({ state, energy }: Props) {
+export function Waveform({ state, energy, spectrum }: Props) {
   const ref = useRef<HTMLCanvasElement>(null);
   const stateRef = useRef(state);
   stateRef.current = state;
+  const spectrumRef = useRef(spectrum);
+  spectrumRef.current = spectrum;
 
   useEffect(() => {
     const canvas = ref.current!;
@@ -41,14 +45,24 @@ export function Waveform({ state, energy }: Props) {
       const e = Math.min(1, energy.current);
       ctx.clearRect(0, 0, w, h);
       const bw = w / BARS;
+      const spec = spectrumRef.current?.() ?? null;
+      const half = BARS / 2;
       for (let i = 0; i < BARS; i++) {
         const centre = 1 - Math.abs(i - BARS / 2) / (BARS / 2);
-        const wobble = (Math.sin(now / 180 + i * 0.6) + Math.sin(now / 97 + i * 1.3)) * 0.25 + 0.5;
-        const target = (base + e * 0.85 * wobble) * (0.35 + 0.65 * centre);
+        let target: number;
+        if (spec) {
+          // Mirror the speech band (low bins) outwards from the centre.
+          const k = Math.abs(i - half + 0.5) / half;          // 0 centre .. 1 edge
+          const bin = Math.min(spec.length - 1, Math.floor(k * spec.length * 0.45));
+          target = Math.max(base * 0.5, (spec[bin] / 255) ** 1.4);
+        } else {
+          const wobble = (Math.sin(now / 180 + i * 0.6) + Math.sin(now / 97 + i * 1.3)) * 0.25 + 0.5;
+          target = (base + e * 0.85 * wobble) * (0.35 + 0.65 * centre);
+        }
         levels[i] += (target - levels[i]) * 0.18;
         const bh = Math.max(1, levels[i] * h * 0.9);
         const alpha = s === "offline" ? 0.2 : 0.35 + levels[i] * 0.65;
-        ctx.fillStyle = `rgba(0, 229, 255, ${alpha})`;
+        ctx.fillStyle = s === "hearing" ? `rgba(120, 255, 200, ${alpha})` : `rgba(0, 229, 255, ${alpha})`;
         ctx.fillRect(i * bw + bw * 0.2, (h - bh) / 2, bw * 0.6, bh);
       }
       raf = requestAnimationFrame(draw);

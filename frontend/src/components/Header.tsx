@@ -1,12 +1,16 @@
 import { useEffect, useState } from "react";
 import type { LinkState } from "../hooks/useJarvisSocket";
+import type { MicState } from "../hooks/useVoice";
 
 interface Props {
   link: LinkState;
   model: string | null;
+  micState: MicState;
+  onToggleMic: () => void;
 }
 
-export function Header({ link, model }: Props) {
+export function Header({ link, model, micState, onToggleMic }: Props) {
+  const micOpen = micState !== "off" && micState !== "error";
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
     const id = window.setInterval(() => setNow(new Date()), 1000);
@@ -21,6 +25,15 @@ export function Header({ link, model }: Props) {
       </div>
       <div className="topbar__meta">
         {model && <span className="chip">{model}</span>}
+        <button
+          className={`chip mic-chip ${micOpen ? "mic-chip--live" : ""}`}
+          onClick={onToggleMic}
+          aria-pressed={micOpen}
+          title={micOpen ? "Microphone is ON: click to turn it off" : "Microphone is off: click to turn it on"}
+        >
+          <span className="dot" />
+          {micOpen ? (micState === "paused" ? "Mic paused" : "Mic live") : "Mic off"}
+        </button>
         <span className={`chip link link--${link}`}>
           <span className="dot" />
           {link === "online" ? "Link established" : link === "connecting" ? "Connecting…" : "Backend offline"}

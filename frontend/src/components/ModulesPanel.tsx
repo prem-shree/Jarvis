@@ -4,7 +4,8 @@ const MODULES: { name: string; phase: number; online?: boolean }[] = [
   { name: "AI reasoning core", phase: 1, online: true },
   { name: "Conversation store", phase: 1, online: true },
   { name: "Activity log", phase: 1, online: true },
-  { name: "Voice I/O", phase: 2 },
+  { name: "Speech recognition", phase: 2, online: true },
+  { name: "Speech synthesis", phase: 2, online: true },
   { name: "Wake word", phase: 3 },
   { name: "Long-term memory", phase: 4 },
   { name: "Computer control", phase: 5 },
@@ -12,18 +13,28 @@ const MODULES: { name: string; phase: number; online?: boolean }[] = [
   { name: "System monitor", phase: 7 },
 ];
 
-export function ModulesPanel({ llmReady }: { llmReady: boolean | null }) {
+interface Props {
+  llmReady: boolean | null;
+  sttReady: boolean | null;
+  ttsReady: boolean | null;
+}
+
+export function ModulesPanel({ llmReady, sttReady, ttsReady }: Props) {
   return (
     <HudPanel title="Subsystems" className="modules">
       <ul className="module-list">
         {MODULES.map((m) => {
-          const warn = m.phase === 1 && m.name.startsWith("AI") && llmReady === false;
+          const missing =
+            (m.name.startsWith("AI") && llmReady === false) ||
+            (m.name === "Speech recognition" && sttReady === false) ||
+            (m.name === "Speech synthesis" && ttsReady === false);
+          const warn = missing;
           const cls = warn ? "warn" : m.online ? "on" : "off";
           return (
             <li key={m.name} className={`module--${cls}`}>
               <span className="dot" />
               <span>{m.name}</span>
-              <span className="module__tag">{warn ? "NO API KEY" : m.online ? "ONLINE" : `PHASE ${m.phase}`}</span>
+              <span className="module__tag">{warn ? (m.name.startsWith("AI") ? "NO API KEY" : "NO MODEL") : m.online ? "ONLINE" : `PHASE ${m.phase}`}</span>
             </li>
           );
         })}

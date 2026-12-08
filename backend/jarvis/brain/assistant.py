@@ -32,7 +32,9 @@ class Assistant:
         self.llm = llm
         self.activity = activity
 
-    async def handle_turn(self, text: str, conversation_id: str | None) -> AsyncIterator[dict[str, Any]]:
+    async def handle_turn(
+        self, text: str, conversation_id: str | None, spoken: bool = False
+    ) -> AsyncIterator[dict[str, Any]]:
         text = text.strip()
         if not text:
             yield {"type": "error", "message": "Empty message."}
@@ -47,7 +49,7 @@ class Assistant:
             await self.activity.record("conversation", "started", conv["title"])
         yield {"type": "conversation", "conversation": conv}
 
-        user_msg = await self.db.add_message(conv["id"], "user", text)
+        user_msg = await self.db.add_message(conv["id"], "user", text, {"source": "voice"} if spoken else None)
         yield {"type": "user_message", "message": user_msg}
 
         history = await self.db.get_messages(conv["id"], limit=self.settings.history_messages)
@@ -57,7 +59,7 @@ class Assistant:
         yield {"type": "status", "state": "processing"}
 
         try:
-            async for ev in self.llm.stream_reply(history):
+            async for ev in self.llm.stream_reply(history, spoken=spoken):
                 if ev.type == "thinking":
                     yield {"type": "status", "state": "thinking"}
                 elif ev.type == "delta":

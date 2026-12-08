@@ -11,10 +11,16 @@ interface Props {
 const SPEED: Record<CoreState, number> = {
   offline: 0.05,
   idle: 0.18,
+  listening: 0.3,
+  hearing: 0.55,
   processing: 0.6,
   thinking: 0.9,
   responding: 0.5,
+  speaking: 0.45,
 };
+
+// Hue per state: cyan by default, mint while hearing the user.
+const HUE: Partial<Record<CoreState, string>> = { hearing: "90, 255, 200" };
 
 /** Animated holographic core, drawn on a canvas at device resolution. */
 export function ArcCore({ state, energy }: Props) {
@@ -57,7 +63,7 @@ export function ArcCore({ state, energy }: Props) {
       const R = Math.min(w, h) * 0.44;
       ctx.clearRect(0, 0, w, h);
 
-      const hue = offline ? "120, 140, 170" : "0, 229, 255";
+      const hue = offline ? "120, 140, 170" : HUE[s] ?? "0, 229, 255";
       const a = (alpha: number) => `rgba(${hue}, ${offline ? alpha * 0.45 : alpha})`;
 
       // Outer tick ring
@@ -123,9 +129,9 @@ export function ArcCore({ state, energy }: Props) {
 
       // Core
       const breathe = reduced ? 0 : Math.sin(now / 900) * 0.04;
-      const coreR = R * (0.34 + breathe + smooth * 0.08);
+      const coreR = R * (0.34 + breathe + smooth * 0.12);
       const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, coreR * 1.6);
-      g.addColorStop(0, offline ? "rgba(160,180,210,0.5)" : "rgba(220,255,255,0.95)");
+      g.addColorStop(0, offline ? "rgba(160,180,210,0.5)" : `rgba(230,255,255,${0.8 + smooth * 0.2})`);
       g.addColorStop(0.25, a(0.75));
       g.addColorStop(0.6, a(0.18 + smooth * 0.2));
       g.addColorStop(1, a(0));

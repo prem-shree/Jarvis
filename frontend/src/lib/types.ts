@@ -1,4 +1,40 @@
-export type CoreState = "offline" | "idle" | "processing" | "thinking" | "responding";
+export type CoreState =
+  | "offline"
+  | "idle"
+  | "listening"
+  | "hearing"
+  | "processing"
+  | "thinking"
+  | "responding"
+  | "speaking";
+
+export interface VoicePrefs {
+  voice: string;
+  speed: number;
+  volume: number;
+  mic_device_id: string;
+  speak_replies: boolean;
+  speak_typed: boolean;
+  end_silence_ms: number;
+  retain_audio: boolean;
+}
+
+export interface VoiceInfo {
+  id: string;
+  name: string;
+  language: string;
+  region: string;
+  quality: string;
+  sample_rate: number;
+}
+
+export interface VoiceStatus {
+  stt: { model: string; installed: boolean; loaded: boolean; error: string | null };
+  tts: { installed: boolean; voices: VoiceInfo[]; active_voice: string | null };
+  models_dir: string;
+  local_only: boolean;
+  retain_audio: boolean;
+}
 
 export interface Conversation {
   id: string;
@@ -57,4 +93,12 @@ export type ServerEvent =
   | { type: "cancelled" }
   | { type: "error"; message: string }
   | { type: "activity"; entry: ActivityEntry }
-  | { type: "pong" };
+  | { type: "pong" }
+  | { type: "voice_state"; listening: boolean; loading: boolean }
+  | { type: "voice_error"; component: "mic" | "stt" | "tts" | "vad"; message: string }
+  | { type: "vad"; event: "speech_start" | "speech_end"; utterance: number; reason?: string }
+  | { type: "transcript"; utterance: number; text: string; final: boolean }
+  | { type: "tts_start"; speech_id: number; sample_rate: number; voice: string }
+  | { type: "tts_end"; speech_id: number }
+  | { type: "tts_stop"; speech_id: number }
+  | { type: "voice_settings"; settings: VoicePrefs };

@@ -43,6 +43,12 @@ CREATE TABLE IF NOT EXISTS activity_log (
     status    TEXT NOT NULL DEFAULT 'ok'
 );
 CREATE INDEX IF NOT EXISTS idx_activity_ts ON activity_log(id DESC);
+
+CREATE TABLE IF NOT EXISTS settings (
+    key         TEXT PRIMARY KEY,
+    value       TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
 """
 
 
@@ -152,6 +158,19 @@ class Database:
 
     def recent_activity(self, limit: int = 100) -> list[dict[str, Any]]:
         return self._query("SELECT * FROM activity_log ORDER BY id DESC LIMIT ?", (limit,))
+
+
+    # ------------------------------------------------------------------ settings
+    def get_setting(self, key: str, default: Any = None) -> Any:
+        rows = self._query("SELECT value FROM settings WHERE key = ?", (key,))
+        return json.loads(rows[0]["value"]) if rows else default
+
+    def set_setting(self, key: str, value: Any) -> None:
+        self._execute(
+            """INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)
+               ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at""",
+            (key, json.dumps(value), _now()),
+        )
 
 
 class AsyncDatabase:

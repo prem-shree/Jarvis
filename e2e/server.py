@@ -1,0 +1,97 @@
+"""Test server for the browser E2E suite.
+
+Runs the REAL backend with the REAL speech models; only the LLM is replaced by
+a scripted stand-in, so the tests need no API key and are deterministic.
+Also renders the spoken test audio (with Piper) used as the fake microphone.
+
+    python e2e/server.py --port 8799 --db /tmp/e2e.db --make-audio e2e/.cache
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+import wave
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "backend"))
+
+from jarvis.config import Settings  # noqa: E402
+from jarvis.main import create_app  # noqa: E402
+from tests.fakes import FakeClient  # noqa: E402
+
+LONG_REPLY = " ".join(
+    f"Point {i}: the archives describe this in considerable detail, and I could go on for some time."
+    for i in range(1, 25)
+)
+
+
+class ScriptedLLM(FakeClient):
+    """Short answer for the capital question; a long one for 'story' requests."""
+
+    def _stream(self, **params):
+        last = [m for m in params["messages"] if m["role"] == "user"][-1]["content"].lower()
+        if "story" in last or "history" in last:
+            reply = LONG_REPLY
+        elif "joke" in last:
+            reply = "Why did the robot go on holiday? It needed to recharge its batteries."
+        else:
+            reply = "The capital of France is Paris, Administrator."
+        words = [w + " " for w in reply.split(" ")]
+        self.scripts.append(dict(chunks=words, stop_reason="end_turn", delay=0.01, error=None, final_text=reply))
+        return super()._stream(**params)
+
+
+def render(tts, voice, text: str) -> np.ndarray:
+    rate = tts.sample_rate(voice)
+    pcm = b"".join(tts.synthesize(text, voice))
+    a = np.frombuffer(pcm, np.int16).astype(np.float32) / 32768
+    n = int(len(a) * 48000 / rate)
+    # Piper normalises to full scale; a real microphone sits far lower.
+    return (0.3 * np.interp(np.linspace(0, len(a) - 1, n), np.arange(len(a)), a)).astype(np.float32)
+
+
+def write_wav(path: Path, audio: np.ndarray) -> None:
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(48000)
+        w.writeframes((np.clip(audio, -1, 1) * 32767).astype("<i2").tobytes())
+
+
+def make_audio(out: Path) -> None:
+    from jarvis.voice.tts import TextToSpeech
+
+    out.mkdir(parents=True, exist_ok=True)
+    tts = TextToSpeech(ROOT / "models", "en_US-ryan-high")
+    voice = tts.resolve("en_US-ryan-high")   # a different voice from JARVIS's
+    sil = lambda s: np.zeros(int(48000 * s), np.float32)  # noqa: E731
+    # 1) a single question, then a long silence (the fake device loops the file)
+    write_wav(out / "question.wav", np.concatenate([sil(4.0), render(tts, voice, "What is the capital of France?"), sil(60)]))
+    # 2) a request for a long answer, then (while JARVIS is talking) a barge-in
+    write_wav(out / "barge_in.wav", np.concatenate([
+        sil(4.0), render(tts, voice, "Tell me the history of the archives."), sil(9.0),
+        render(tts, voice, "Stop. Tell me a joke instead."), sil(60)]))
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--port", type=int, default=8799)
+    ap.add_argument("--db", required=True)
+    ap.add_argument("--make-audio", type=Path)
+    args = ap.parse_args()
+    if args.make_audio:
+        make_audio(args.make_audio)
+        return
+    import uvicorn
+
+    settings = Settings(_env_file=None, anthropic_api_key="e2e", db_path=Path(args.db), port=args.port,
+                        allowed_origins=[f"http://127.0.0.1:{args.port}", f"http://localhost:{args.port}"])
+    uvicorn.run(create_app(settings, llm_client=ScriptedLLM()), host="127.0.0.1", port=args.port, log_level="warning")
+
+
+if __name__ == "__main__":
+    main()

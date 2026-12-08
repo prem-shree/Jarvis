@@ -3,3 +3,8 @@ fastapi>=0.115
 uvicorn[standard]>=0.30
 pydantic>=2.7
 pydantic-settings>=2.3
+
+# Phase 2: local voice (all inference runs on this machine)
+numpy>=1.26
+faster-whisper>=1.2,<2   # speech-to-text (CTranslate2); bundles the Silero VAD model
+piper-tts>=1.9,<2        # text-to-speech (ONNX); GPL-3.0, see README "Licences"

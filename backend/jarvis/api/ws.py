@@ -1,33 +1,53 @@
 """WebSocket channel between the UI and the assistant.
 
-Client -> server:
-    {"type": "chat", "text": "...", "conversation_id": "<id or null>"}
-    {"type": "cancel"}                      # interrupt the reply in progress
-    {"type": "ping"}
+Text frames carry JSON control messages; binary frames carry audio.
 
-Server -> client:
+Client -> server (JSON):
+    {"type": "chat", "text": "...", "conversation_id": "<id|null>", "source": "text"|"voice"}
+    {"type": "cancel"}                      # interrupt the reply (text and speech)
+    {"type": "ping"}
+    {"type": "voice_start", "sample_rate": 16000}   # user switched the mic on
+    {"type": "voice_stop"}                          # user switched the mic off
+    {"type": "playback", "active": bool}            # UI is/isn't playing speech
+    {"type": "tts_preview", "text": "..."}          # speak a sample
+    {"type": "tts_stop"}                            # stop speaking only
+Client -> server (binary): 16 kHz mono int16 little-endian microphone PCM.
+
+Server -> client (JSON):
     hello, conversation, user_message, status{state}, delta{text}, done{message},
-    cancelled, error{message}, activity{entry}, pong
+    cancelled, error{message}, activity{entry}, pong,
+    voice_state{listening, loading}, voice_error{component, message},
+    vad{event: speech_start|speech_end}, transcript{utterance, text, final},
+    tts_start{speech_id, sample_rate}, tts_end{speech_id}, tts_stop{speech_id},
+    voice_settings{settings}
+Server -> client (binary): uint32 LE speech_id + int16 LE PCM at tts_start's rate.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 from typing import Any
 
+import anyio
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+
+from jarvis.voice.session import Listener, Speaker
+from jarvis.voice.text import speakable
 
 log = logging.getLogger("jarvis.ws")
 router = APIRouter()
+
+PREVIEW_TEXT = "Good evening, {title}. This is how I will sound. Shall we begin?"
 
 
 def origin_allowed(origin: str | None, allowed: list[str]) -> bool:
     # Browsers always send Origin on WebSocket handshakes, and WebSockets are
     # not covered by CORS, so this check is what stops an arbitrary website
-    # from driving JARVIS through the user's browser. Non-browser local
-    # clients (scripts, tests) send no Origin.
+    # from driving JARVIS (or reading its microphone stream) through the
+    # user's browser. Non-browser local clients (scripts, tests) send no Origin.
     return origin is None or origin in allowed
 
 
@@ -37,10 +57,23 @@ class Session:
         self.app_state = ws.app.state
         self._send_lock = asyncio.Lock()
         self._turn: asyncio.Task | None = None
+        self.client_playing = False
+        voice = self.app_state.voice
+        self.listener = Listener(voice, self.send, self._on_speech_start, self.app_state.settings.recordings_dir)
+        self.speaker = Speaker(voice, self.send, self.send_bytes)
 
     async def send(self, payload: dict[str, Any]) -> None:
         async with self._send_lock:
             await self.ws.send_json(payload)
+
+    async def send_bytes(self, data: bytes) -> None:
+        async with self._send_lock:
+            await self.ws.send_bytes(data)
+
+    @property
+    def busy(self) -> bool:
+        """JARVIS is answering or talking, so new speech counts as a barge-in."""
+        return bool(self._turn and not self._turn.done()) or self.speaker.active or self.client_playing
 
     async def run(self) -> None:
         state = self.app_state
@@ -55,14 +88,39 @@ class Session:
         forwarder = asyncio.create_task(self._forward_bus(queue))
         try:
             while True:
-                msg = await self.ws.receive_json()
+                message = await self.ws.receive()
+                if message["type"] == "websocket.disconnect":
+                    break
+                if message.get("bytes") is not None:
+                    self.listener.strict = self.busy
+                    await self.listener.feed(message["bytes"])
+                    continue
+                try:
+                    msg = json.loads(message.get("text") or "")
+                except ValueError:
+                    await self.send({"type": "error", "message": "Malformed message."})
+                    continue
                 await self._dispatch(msg)
         except WebSocketDisconnect:
             pass
         finally:
             state.bus.unsubscribe(queue)
             forwarder.cancel()
-            await self._cancel_turn()
+            # The server may tear this task down with a cancellation (it is
+            # re-delivered at every await), so shield the cleanup: the mic-off
+            # entry must always reach the activity log.
+            with anyio.CancelScope(shield=True):
+                await self._cleanup()
+
+    async def _cleanup(self) -> None:
+        with contextlib.suppress(Exception):
+            if self.listener.active:
+                await self.app_state.activity.record("voice", "microphone off", "connection closed")
+        with contextlib.suppress(Exception):
+            await self.listener.close()
+        await self._cancel_turn()
+        with contextlib.suppress(Exception):
+            await self.speaker.stop(notify=False)
 
     async def _forward_bus(self, queue: asyncio.Queue) -> None:
         while True:
@@ -78,26 +136,86 @@ class Session:
         if kind == "ping":
             await self.send({"type": "pong"})
         elif kind == "cancel":
-            if await self._cancel_turn():
+            stopped_turn = await self._cancel_turn()
+            stopped_speech = await self.speaker.stop(notify=True)
+            if stopped_turn:
                 await self.send({"type": "cancelled"})
+            if stopped_turn or stopped_speech:
                 await self.send({"type": "status", "state": "idle"})
         elif kind == "chat":
             text = msg.get("text")
             conv_id = msg.get("conversation_id")
-            if not isinstance(text, str) or (conv_id is not None and not isinstance(conv_id, str)):
+            source = msg.get("source", "text")
+            if (not isinstance(text, str) or (conv_id is not None and not isinstance(conv_id, str))
+                    or source not in ("text", "voice")):
                 await self.send({"type": "error", "message": "Malformed chat message."})
                 return
-            # A new message interrupts any reply still in progress.
+            # A new message interrupts any reply (and speech) still in progress.
             if await self._cancel_turn():
                 await self.send({"type": "cancelled"})
-            self._turn = asyncio.create_task(self._run_turn(text, conv_id))
+            if self.speaker.active:
+                await self.speaker.stop(notify=True)
+            prefs = self.app_state.voice.prefs
+            speak = prefs.speak_replies if source == "voice" else prefs.speak_typed
+            self._turn = asyncio.create_task(self._run_turn(text, conv_id, speak, source == "voice"))
+        elif kind == "voice_start":
+            rate = msg.get("sample_rate")
+            if not isinstance(rate, int):
+                await self.send({"type": "error", "message": "Malformed voice_start."})
+                return
+            if await self.listener.start(rate):
+                await self.app_state.activity.record("voice", "microphone on", "speech processed locally")
+        elif kind == "voice_stop":
+            was = self.listener.active
+            await self.listener.stop()
+            if was:
+                await self.app_state.activity.record("voice", "microphone off", "turned off by user")
+        elif kind == "playback":
+            self.client_playing = bool(msg.get("active"))
+        elif kind == "tts_preview":
+            text = msg.get("text")
+            if not isinstance(text, str) or not text.strip():
+                text = PREVIEW_TEXT.format(title=self.app_state.settings.admin_title)
+            await self.speaker.say(text[:500])
+        elif kind == "tts_stop":
+            await self.speaker.stop(notify=True)
         else:
             await self.send({"type": "error", "message": f"Unknown message type: {kind!r}"})
 
-    async def _run_turn(self, text: str, conv_id: str | None) -> None:
+    async def _on_speech_start(self) -> None:
+        """The user started talking. If JARVIS is busy, the user wins."""
+        if not self.busy:
+            return
+        stopped_turn = await self._cancel_turn()
+        await self.speaker.stop(notify=True)
+        self.client_playing = False
+        if stopped_turn:
+            await self.send({"type": "cancelled"})
+            await self.send({"type": "status", "state": "idle"})
+        await self.app_state.activity.record("voice", "barge-in", "JARVIS stopped because you spoke")
+
+    async def _run_turn(self, text: str, conv_id: str | None, speak: bool, spoken: bool = False) -> None:
+        speaking = False
         try:
-            async for event in self.app_state.assistant.handle_turn(text, conv_id):
+            async for event in self.app_state.assistant.handle_turn(text, conv_id, spoken=spoken):
                 await self.send(event)
+                if not speak:
+                    continue
+                kind = event["type"]
+                if kind == "delta":
+                    if not speaking:
+                        await self.speaker.begin()
+                        speaking = True
+                    self.speaker.feed(event["text"])
+                elif kind == "done":
+                    if not speaking:
+                        await self.speaker.begin()
+                        speaking = True
+                        self.speaker.feed(event["message"]["content"])
+                    self.speaker.finish()
+                elif kind == "error":
+                    await self.speaker.say(speakable(event["message"]))
+                    speaking = True
         except asyncio.CancelledError:
             raise
         except Exception:

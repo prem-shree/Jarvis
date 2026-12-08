@@ -6,17 +6,24 @@ import { Header } from "./components/Header";
 import { ModulesPanel } from "./components/ModulesPanel";
 import { SessionsPanel } from "./components/SessionsPanel";
 import { TelemetryPanel } from "./components/TelemetryPanel";
+import { VoicePanel } from "./components/VoicePanel";
+import { VoiceSettings } from "./components/VoiceSettings";
 import { Waveform } from "./components/Waveform";
 import { useJarvisSocket } from "./hooks/useJarvisSocket";
+import { useVoice } from "./hooks/useVoice";
+import type { VoiceApi } from "./hooks/useVoice";
 import { api } from "./lib/api";
 import type { ActivityEntry, ChatMessage, Conversation, CoreState, Health, MessageMeta, ServerEvent } from "./lib/types";
 
 const STATE_LABEL: Record<CoreState, string> = {
   offline: "Offline",
   idle: "Standing by",
+  listening: "Listening",
+  hearing: "Hearing you",
   processing: "Processing",
   thinking: "Analysing",
   responding: "Responding",
+  speaking: "Speaking",
 };
 
 export function App() {
@@ -36,6 +43,8 @@ export function App() {
   const energy = useRef(0);
   const activeIdRef = useRef<string | null>(null);
   activeIdRef.current = activeId;
+  const voiceRef = useRef<VoiceApi | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
 
   const refreshLists = useCallback(() => {
     api.conversations().then(setConversations).catch(() => {});
@@ -54,6 +63,7 @@ export function App() {
 
   const onEvent = useCallback(
     (e: ServerEvent) => {
+      if (voiceRef.current?.handleEvent(e)) return;
       switch (e.type) {
         case "hello":
           setAdminTitle(e.admin_title);
@@ -102,9 +112,51 @@ export function App() {
     [loadConversation, refreshLists],
   );
 
-  const { link, rttMs, send } = useJarvisSocket(onEvent);
-  const coreState: CoreState = link !== "online" ? "offline" : turnState;
-  const busy = coreState === "processing" || coreState === "thinking" || coreState === "responding";
+  const onBinary = useCallback((buf: ArrayBuffer) => voiceRef.current?.handleBinary(buf), []);
+  const { link, rttMs, send, sendBinary } = useJarvisSocket(onEvent, onBinary);
+
+  const sendChat = useCallback(
+    (text: string, source: "text" | "voice") => {
+      setError(null);
+      if (!send({ type: "chat", text, conversation_id: activeIdRef.current, source })) {
+        setError("No link to the backend. Is it running?");
+      }
+    },
+    [send],
+  );
+  const voice = useVoice({ link, send, sendBinary, onFinalTranscript: (text) => sendChat(text, "voice") });
+  voiceRef.current = voice;
+
+  const micOn = voice.micState === "listening";
+  const turnBusy = turnState === "processing" || turnState === "thinking" || turnState === "responding";
+  const coreState: CoreState =
+    link !== "online"
+      ? "offline"
+      : voice.speaking
+        ? "speaking"
+        : voice.userSpeaking
+          ? "hearing"
+          : turnBusy
+            ? turnState
+            : micOn
+              ? "listening"
+              : "idle";
+  const busy = turnBusy || voice.speaking;
+
+  // Drive the core/waveform energy from real audio levels.
+  useEffect(() => {
+    let raf = 0;
+    const tick = () => {
+      const v = voiceRef.current;
+      if (v) {
+        const level = v.speaking ? v.outLevel() : v.micState === "listening" ? v.micLevel() : 0;
+        if (level > energy.current) energy.current = level;
+      }
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, []);
 
   useEffect(() => {
     if (link !== "online") setTurnState("idle");
@@ -115,13 +167,11 @@ export function App() {
     return () => window.clearInterval(id);
   }, []);
 
-  const handleSend = (text: string) => {
-    setError(null);
-    if (!send({ type: "chat", text, conversation_id: activeIdRef.current })) {
-      setError("No link to the backend. Is it running?");
-    }
+  const handleSend = (text: string) => sendChat(text, "text");
+  const handleCancel = () => {
+    voice.stopSpeaking();
+    send({ type: "cancel" });
   };
-  const handleCancel = () => send({ type: "cancel" });
 
   const switchTo = (id: string | null) => {
     if (busy) handleCancel();
@@ -150,6 +200,10 @@ export function App() {
         e.preventDefault();
         switchTo(null);
       }
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "m") {
+        e.preventDefault();
+        voice.toggleMic();
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -158,7 +212,7 @@ export function App() {
   return (
     <div className="app">
       <div className="backdrop" aria-hidden="true" />
-      <Header link={link} model={model} />
+      <Header link={link} model={model} micState={voice.micState} onToggleMic={voice.toggleMic} />
       <main className="grid">
         <aside className="col col--left">
           <SessionsPanel
@@ -177,7 +231,7 @@ export function App() {
             <div className="core__label">
               <span>{STATE_LABEL[coreState]}</span>
             </div>
-            <Waveform state={coreState} energy={energy} />
+            <Waveform state={coreState} energy={energy} spectrum={voice.spectrum} />
           </div>
           <ChatPanel
             messages={messages}
@@ -188,6 +242,10 @@ export function App() {
             canSend={link === "online"}
             onSend={handleSend}
             onCancel={handleCancel}
+            micState={voice.micState}
+            onToggleMic={voice.toggleMic}
+            partial={voice.partial}
+            userSpeaking={voice.userSpeaking}
           />
         </section>
 
@@ -199,9 +257,15 @@ export function App() {
             uptimeS={health?.uptime_s ?? null}
             effort={health?.effort ?? null}
           />
-          <ModulesPanel llmReady={llmReady} />
+          <VoicePanel voice={voice} onOpenSettings={() => setSettingsOpen(true)} />
+          <ModulesPanel
+            llmReady={llmReady}
+            sttReady={voice.status ? voice.status.stt.installed : null}
+            ttsReady={voice.status ? voice.status.tts.installed : null}
+          />
         </aside>
       </main>
+      {settingsOpen && <VoiceSettings voice={voice} onClose={() => setSettingsOpen(false)} />}
     </div>
   );
 }

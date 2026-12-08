@@ -48,3 +48,24 @@ def test_unterminated_code_block_is_not_spoken():
 def test_speakable():
     assert speakable("**Bold** and `code` and _it_.") == "Bold and code and it."
     assert speakable("") == ""
+
+
+def test_early_first_clause_starts_speech_sooner():
+    c = SentenceChunker(early_first=True)
+    assert c.feed("Certainly, Administrator, the forecast for tomorrow looks dry, ") == [
+        "Certainly, Administrator, the forecast for tomorrow looks dry,"]
+    # Only the first piece is cut at a clause; the rest waits for sentences.
+    assert c.feed("with a light wind, and a high of twelve. Next") == ["with a light wind, and a high of twelve."]
+    assert c.flush() == ["Next"]
+
+
+def test_early_first_waits_for_enough_words_and_ignores_numbers():
+    c = SentenceChunker(early_first=True)
+    assert c.feed("Yes, of course, ") == []                  # too short to cut
+    assert c.feed("it costs about 1,000 pounds or so") == []  # "1,000" is not a clause break
+    assert c.feed(". Then") == ["Yes, of course, it costs about 1,000 pounds or so."]
+
+
+def test_early_first_off_by_default_keeps_phase2_behaviour():
+    c = SentenceChunker()
+    assert c.feed("Certainly, Administrator, the forecast for tomorrow looks dry, ") == []

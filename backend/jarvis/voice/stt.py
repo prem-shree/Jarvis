@@ -24,9 +24,11 @@ class STTUnavailable(RuntimeError):
 
 class SpeechToText:
     def __init__(self, models_dir: Path, model: str, device: str = "auto",
-                 compute_type: str = "auto", language: str | None = "en"):
+                 compute_type: str = "auto", language: str | None = "en", gpu_model: str = ""):
+        self.models_dir = Path(models_dir)
         self.model_name = model
-        self.model_path = Path(models_dir) / "whisper" / model
+        self.model_path = self.models_dir / "whisper" / model
+        self.gpu_model = gpu_model           # used instead when the GPU works and it is installed
         self.requested_device = device       # cpu | cuda | auto
         self.requested_compute = compute_type
         self.device = "cpu"                  # what is actually used, once loaded
@@ -58,6 +60,7 @@ class SpeechToText:
                 )
                 raise STTUnavailable(self.error)
             self.device, self.compute_type, self.device_note = self._choose_device()
+            self._maybe_use_gpu_model()
             try:
                 from faster_whisper import WhisperModel
 
@@ -69,6 +72,17 @@ class SpeechToText:
                 self.error = f"Couldn't load speech recognition model '{self.model_name}': {exc}"
                 log.exception("Whisper load failed")
                 raise STTUnavailable(self.error) from exc
+
+    def _maybe_use_gpu_model(self) -> None:
+        """On a working GPU, a larger model is markedly more accurate and still fast."""
+        if self.device != "cuda" or not self.gpu_model or self.gpu_model == self.model_name:
+            return
+        path = self.models_dir / "whisper" / self.gpu_model
+        if not (path / "model.bin").exists():
+            log.info("GPU in use; %s is not downloaded, so %s is used", self.gpu_model, self.model_name)
+            return
+        log.info("GPU in use: switching speech recognition from %s to %s", self.model_name, self.gpu_model)
+        self.model_name, self.model_path = self.gpu_model, path
 
     def _choose_device(self) -> tuple[str, str, str | None]:
         """Pick cuda or cpu. The GPU is used only after a crash-safe self-test."""

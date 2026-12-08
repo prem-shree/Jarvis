@@ -57,6 +57,10 @@ class Settings(BaseSettings):
     stt_device: str = "auto"            # auto (GPU if it passes a self-test) | cuda | cpu
     stt_compute_type: str = "auto"      # auto = float16 on GPU, int8 on CPU
     stt_language: str | None = "en"     # None = auto-detect (multilingual models)
+    # Phase 4A: on a GPU that passes the self-test, use this more accurate model
+    # instead, if it is downloaded ("" = always use stt_model).
+    stt_gpu_model: str = "small.en"
+    stt_preload: bool = True            # load Whisper in the background at start-up
     tts_default_voice: str = "en_GB-alan-medium"
     recordings_dir: Path = REPO_ROOT / "data" / "recordings"
 

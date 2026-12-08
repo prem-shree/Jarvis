@@ -13,6 +13,8 @@ import re
 
 _ABBREVIATIONS = {"mr", "mrs", "ms", "dr", "st", "vs", "etc", "e.g", "i.e", "approx", "no", "fig", "jr", "sr"}
 _SENTENCE_END = re.compile(r"([.!?…]+)[\"')\]]*\s")
+_CLAUSE_END = re.compile(r"[,;:\u2013\u2014]\s")
+EARLY_MIN_WORDS = 6             # a first clause shorter than this waits for the sentence
 _LINK = re.compile(r"\[([^\]]+)\]\([^)]+\)")
 _URL = re.compile(r"https?://\S+")
 _EMPH = re.compile(r"(\*\*|__|\*|_|~~|`)")
@@ -48,7 +50,11 @@ class SentenceChunker:
     CODE_NOTE = "I've put the code on screen."
     TABLE_NOTE = "The table is on screen."
 
-    def __init__(self) -> None:
+    def __init__(self, early_first: bool = False) -> None:
+        # early_first: the reply's first piece may end at a clause boundary
+        # (", ", "; ", ": ", a dash) once it has EARLY_MIN_WORDS words, so speech
+        # starts before the whole first sentence has streamed in (Phase 4A).
+        self._early = early_first
         self._buf = ""
         self._in_code = False
         self._in_table = False
@@ -96,6 +102,8 @@ class SentenceChunker:
 
             # Sentence boundary inside the current line?
             m = self._find_sentence_end(line)
+            if m is None and self._early and line_end < 0:
+                m = self._find_clause_end(line)
             if m is not None:
                 sentence, rest = line[:m], line[m:]
                 self._buf = rest.lstrip(" \t") + (self._buf[line_end:] if line_end >= 0 else "")
@@ -124,8 +132,17 @@ class SentenceChunker:
             return m.end()
         return None
 
-    @staticmethod
-    def _emit(fragment: str, out: list[str]) -> None:
+    def _find_clause_end(self, line: str) -> int | None:
+        for m in _CLAUSE_END.finditer(line):
+            before = line[: m.start()]
+            if re.search(r"\d$", before) and m.group()[0] in ",:":
+                continue        # "1,000" / "10:30" are numbers, not clauses
+            if len(before.split()) >= EARLY_MIN_WORDS and before.count("`") % 2 == 0:
+                return m.end()
+        return None
+
+    def _emit(self, fragment: str, out: list[str]) -> None:
         cleaned = clean_line(fragment)
         if cleaned and re.search(r"\w", cleaned):
             out.append(cleaned)
+            self._early = False   # only the very first piece is cut early

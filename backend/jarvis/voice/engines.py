@@ -23,7 +23,8 @@ class VoiceEngines:
                  vad_factory: Callable[[], VADModel] | None = None, wake: Any | None = None):
         self.settings = settings
         self.stt = stt or SpeechToText(settings.models_dir, settings.stt_model, settings.stt_device,
-                                       settings.stt_compute_type, settings.stt_language)
+                                       settings.stt_compute_type, settings.stt_language,
+                                       gpu_model=settings.stt_gpu_model)
         self.tts = tts or TextToSpeech(settings.models_dir, settings.tts_default_voice)
         self.vad_factory = vad_factory or SileroVAD
         self.wake = wake or WakeWordEngine(settings.models_dir)

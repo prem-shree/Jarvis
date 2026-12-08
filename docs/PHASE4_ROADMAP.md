@@ -23,6 +23,18 @@ Phase 4 in the original plan is **persistent memory**: JARVIS remembers your pre
 
 Recommendation: do **A2 and A6** regardless. Pick the others from your results.
 
+### 4A status (implemented without the hardware results)
+
+| # | Status | Notes |
+|---|---|---|
+| A2 | **Done** | Whisper (and the GPU self-test) loads in the background when JARVIS starts. It only reads the model files; the microphone is not touched. `JARVIS_STT_PRELOAD=false` turns it off. |
+| A3 | **Done** | On a GPU that passes the self-test, `small.en` is used if it is downloaded (`setup.ps1` downloads it when it finds an NVIDIA GPU). CPU-only machines keep `base.en`. `JARVIS_STT_GPU_MODEL=` (empty) turns it off. *Hardware assumption:* small.en on your RTX GPU is fast enough; VALIDATION.md step 1 confirms it, and the diagnostics panel shows the device and timing. |
+| A4 | **Done** | The first piece of a spoken reply may end at a clause boundary (a comma, semicolon, colon or dash after at least 6 words), so speech starts before the whole first sentence has arrived. Later sentences are unchanged. *Hardware assumption:* the saving depends on Claude's streaming speed and Piper on your CPU; VALIDATION.md step 4 measures it. |
+| A6 | **Done** | `.github/workflows/windows.yml` runs `setup.ps1`, the doctor, pytest, the type check and the browser E2E suites on a clean Windows runner on every push. CI runners have no GPU, microphone or speakers, so this is **not** hardware validation. |
+| A1 | Deferred | Changes how a wake during a reply behaves. Worth doing only if VALIDATION.md step 3b shows near-misses while JARVIS talks. |
+| A5 | Deferred | Needs recordings of your voice and a training step on your machine. Only if wake accuracy misses the pass mark. |
+| A7 | Deferred | Only if step 3b.3 shows JARVIS interrupting itself. |
+
 ---
 
 ## 4B: persistent memory and session summaries

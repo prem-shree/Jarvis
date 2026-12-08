@@ -20,3 +20,7 @@ frontend/*.tsbuildinfo
 # Speech models (downloaded by scripts/download_models.py)
 models/
 e2e/.cache/
+
+# Root-level tooling (CI installs playwright here)
+/node_modules/
+/package-lock.json

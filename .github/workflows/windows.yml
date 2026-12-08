@@ -1,0 +1,72 @@
+# Phase 4A (A6): run the Windows install path and every automated suite on a
+# clean Windows machine on each push. This covers what can't run in the Linux
+# development environment (setup.ps1, Windows paths, the Windows wheels). It is
+# NOT hardware validation: GitHub's runners have no GPU, microphone or speakers,
+# so docs/VALIDATION.md still has to be run on the real laptop.
+name: windows
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Cache speech models
+        uses: actions/cache@v4
+        with:
+          path: models
+          key: models-${{ hashFiles('scripts/download_models.py') }}
+
+      - name: setup.ps1 (clean install, CPU only)
+        shell: pwsh
+        run: powershell -ExecutionPolicy Bypass -File scripts\setup.ps1 -NoGpu
+
+      - name: Doctor (no API key on CI, so only that check may fail)
+        shell: pwsh
+        run: |
+          .\.venv\Scripts\python.exe scripts\doctor.py
+          exit 0
+
+      - name: Backend tests
+        shell: pwsh
+        working-directory: backend
+        run: ..\.venv\Scripts\python.exe -m pytest -q
+
+      - name: Frontend type check
+        shell: pwsh
+        working-directory: frontend
+        run: npm run typecheck
+
+      - name: Browser end-to-end tests (real speech models, scripted LLM)
+        shell: pwsh
+        run: |
+          npm install --no-save --no-package-lock playwright
+          npx playwright install chromium
+          node e2e\voice.e2e.cjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (Test-Path e2e\memory.e2e.cjs) { node e2e\memory.e2e.cjs; exit $LASTEXITCODE }
+
+      - name: Upload E2E screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-screenshots
+          path: e2e/.cache/shots
+          if-no-files-found: ignore

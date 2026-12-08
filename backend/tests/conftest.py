@@ -14,6 +14,7 @@ def settings(tmp_path):
         db_path=tmp_path / "jarvis.db",
         frontend_dist=tmp_path / "no-dist",
         recordings_dir=tmp_path / "recordings",
+        stt_preload=False,      # tests that want it turn it on
     )
 
 

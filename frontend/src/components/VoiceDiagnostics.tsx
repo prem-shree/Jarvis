@@ -113,7 +113,7 @@ export function VoiceDiagnostics({ voice, onClose }: { voice: VoiceApi; onClose:
               <div><dt>Claude: first words</dt><dd data-testid="diag-first-token">{ms(latency.first_token_ms)}</dd></div>
               <div><dt>First audio sent</dt><dd>{ms(latency.first_audio_ms)}</dd></div>
               <div><dt>You stop talking → JARVIS speaks</dt><dd data-testid="diag-total">{ms(latency.total_ms)}</dd></div>
-              <div><dt>Recognition device</dt><dd>{stt?.device ? `${stt.device === "cuda" ? "GPU" : "CPU"} (${stt.compute_type})` : "loads with the mic"}</dd></div>
+              <div><dt>Recognition device</dt><dd>{stt?.device ? `${stt.device === "cuda" ? "GPU" : "CPU"} (${stt.compute_type})` : "loading in the background"}</dd></div>
             </dl>
           </section>
         </div>

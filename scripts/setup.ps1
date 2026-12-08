@@ -76,6 +76,12 @@ try {
 
 .\.venv\Scripts\python.exe scripts\download_models.py
 Check "Downloading models"
+if ($gpu) {
+    # Phase 4A: on a working GPU JARVIS uses the more accurate small.en model (~480 MB).
+    Write-Host "Downloading the more accurate speech model for the GPU (small.en)..."
+    .\.venv\Scripts\python.exe scripts\download_models.py --whisper small.en --skip-voices --skip-wakeword
+    Check "Downloading small.en"
+}
 
 if (-not (Test-Path .env)) {
     Copy-Item .env.example .env

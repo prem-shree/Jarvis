@@ -5,6 +5,7 @@ Run with:  python -m jarvis.main   (from the backend/ directory)
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from contextlib import asynccontextmanager
@@ -24,6 +25,19 @@ from jarvis.storage.db import AsyncDatabase, Database
 from jarvis.voice.engines import VoiceEngines
 
 log = logging.getLogger("jarvis")
+
+
+async def _preload_stt(voice: VoiceEngines) -> None:
+    """Load Whisper (and run the GPU self-test) in the background at start-up,
+    so the first spoken request isn't slowed by it. Loading only reads the
+    model: the microphone is not touched."""
+    stt = voice.stt
+    if not getattr(stt, "available", False) or getattr(stt, "loaded", False):
+        return
+    try:
+        await asyncio.to_thread(stt.load)
+    except Exception as exc:  # shown again, with a fix, when the mic is switched on
+        log.warning("Speech recognition preload failed: %s", exc)
 
 
 def create_app(
@@ -51,6 +65,8 @@ def create_app(
         state.assistant = Assistant(settings, state.db, state.llm, state.activity)
         state.voice = voice_engines or VoiceEngines(settings)
         await state.voice.load_prefs(state.db)
+        if settings.stt_preload:
+            preload = asyncio.create_task(_preload_stt(state.voice))
         await state.activity.record(
             "system", "online",
             f"model={settings.model} key={'set' if settings.llm_configured else 'missing'}",
@@ -60,6 +76,8 @@ def create_app(
         try:
             yield
         finally:
+            if settings.stt_preload:
+                preload.cancel()
             db.close()
 
     app = FastAPI(title="JARVIS", lifespan=lifespan, docs_url="/api/docs", openapi_url="/api/openapi.json")

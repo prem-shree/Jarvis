@@ -95,3 +95,43 @@ def test_real_piper_speed_changes_duration():
     fast = sum(len(c) for c in tts.synthesize("This is a speed test of the voice.", v, 1.6))
     assert fast < normal * 0.8
     assert tts.sample_rate(v) == 22050
+
+
+def test_whisper_is_preloaded_in_background_at_startup(settings):
+    from fastapi.testclient import TestClient
+
+    from jarvis.main import create_app
+    from jarvis.voice.engines import VoiceEngines
+    from tests.fakes import FakeClient
+    from tests.voice_fakes import FakeSTT, FakeTTS
+
+    import time
+    settings.stt_preload = True
+    stt = FakeSTT()
+    engines = VoiceEngines(settings, stt=stt, tts=FakeTTS())
+    with TestClient(create_app(settings, llm_client=FakeClient(), voice_engines=engines)):
+        for _ in range(50):
+            if stt.loaded:
+                break
+            time.sleep(0.02)
+        assert stt.loaded and stt.calls == []    # loaded, nothing transcribed, no mic
+
+
+def test_preload_can_be_disabled_and_missing_model_is_harmless(settings):
+    from fastapi.testclient import TestClient
+
+    from jarvis.main import create_app
+    from jarvis.voice.engines import VoiceEngines
+    from tests.fakes import FakeClient
+    from tests.voice_fakes import FakeSTT, FakeTTS
+
+    stt = FakeSTT()
+    with TestClient(create_app(settings, llm_client=FakeClient(),
+                               voice_engines=VoiceEngines(settings, stt=stt, tts=FakeTTS()))) as c:
+        assert c.get("/api/health").status_code == 200
+    assert not stt.loaded
+    settings.stt_preload = True
+    gone = FakeSTT(available=False)
+    with TestClient(create_app(settings, llm_client=FakeClient(),
+                               voice_engines=VoiceEngines(settings, stt=gone, tts=FakeTTS()))) as c:
+        assert c.get("/api/health").status_code == 200

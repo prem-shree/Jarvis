@@ -65,3 +65,23 @@ def test_probe_reports_a_crashing_child(monkeypatch):
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: Proc())
     result = gpu.probe(Path("x"))
     assert not result.ok and "crashed" in result.detail and "Segmentation fault" in result.detail
+
+
+def test_gpu_model_used_only_on_working_gpu_when_installed(tmp_path, monkeypatch):
+    for name in ("base.en", "small.en"):
+        (tmp_path / "whisper" / name).mkdir(parents=True)
+        (tmp_path / "whisper" / name / "model.bin").write_bytes(b"x")
+    s = SpeechToText(tmp_path, "base.en", gpu_model="small.en")
+    s.device = "cuda"
+    s._maybe_use_gpu_model()
+    assert s.model_name == "small.en" and s.model_path == tmp_path / "whisper" / "small.en"
+
+    cpu = SpeechToText(tmp_path, "base.en", gpu_model="small.en")
+    cpu.device = "cpu"
+    cpu._maybe_use_gpu_model()
+    assert cpu.model_name == "base.en"           # CPU: keep the faster model
+
+    missing = SpeechToText(tmp_path, "base.en", gpu_model="medium.en")
+    missing.device = "cuda"
+    missing._maybe_use_gpu_model()
+    assert missing.model_name == "base.en"       # not downloaded: unchanged

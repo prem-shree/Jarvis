@@ -590,7 +590,7 @@ class Speaker:
         await self.stop(notify=False)
         self._speech_id += 1
         self._queue = asyncio.Queue()
-        self._chunker = SentenceChunker()
+        self._chunker = SentenceChunker(early_first=True)
         self.fed_any = False
         self.mentions_wake = False
         self._wake_re = _wake_pattern(self.engines.prefs.wake_model)

@@ -1,6 +1,6 @@
-# Phase 4 roadmap: proposal for review
+# Phase 4 roadmap
 
-Status: **proposal only; nothing here is implemented.** Work starts after we've reviewed it together, and after the hardware validation results ([VALIDATION.md](VALIDATION.md)) are in, because some items below depend on them.
+Status: **design agreed; nothing is implemented.** Implementation waits for the hardware validation results ([VALIDATION.md](VALIDATION.md)) and your go-ahead.
 
 Phase 4 in the original plan is **persistent memory**: JARVIS remembers your preferences, facts and ongoing projects across sessions, and you can see and control everything it remembers. I recommend running it in two tracks:
 
@@ -25,65 +25,58 @@ Recommendation: do **A2 and A6** regardless. Pick the others from your results.
 
 ---
 
-## 4B: persistent memory
+## 4B: persistent memory and session summaries
+
+The full technical design (revision 2, incorporating all your decisions) is **[PHASE4_ARCHITECTURE.md](PHASE4_ARCHITECTURE.md)**. In short:
 
 ### What you'd get
 
-- **"Remember that I take my coffee black."** Saved immediately; JARVIS confirms aloud.
-- **It uses what it knows** without being asked: your name and title, preferences, people and projects you've mentioned, your routines.
-- **"What do you remember about me?" / "Forget that."** By voice or text.
-- **A Memory panel** in the HUD: search, edit, pin, delete, *forget everything*, and export to a JSON file. Every add, change and delete goes into the activity log.
-- **Session summaries.** Long conversations stop losing their beginning when the 40-message history window is reached, and a new session can pick up from "last time we talked about…".
+- **Off until you switch it on.** After the upgrade, memory is OFF. A one-time explanation shows how it works, and only *Turn memory on* enables it. Nothing is activated or summarised behind your back.
+- **"Remember that I take my coffee black."** Saved immediately, no second confirmation. The chat shows *Saved · Edit · Undo*.
+- **Inferred suggestions** ("your sister Priya lives in Leeds") wait as **pending proposals**. They appear in the chat and the Memory panel only, are never spoken, and can be reviewed later.
+- **"Forget this" / "forget everything about X".** Always previewed: every affected memory is listed together, plus the summaries that would be rewritten. Deletion happens only after you confirm, followed by a 10-second undo. **Conversations are never deleted as part of forgetting;** that is a separate, explained action.
+- **Relevant memories only.** Each request carries at most a few memories that match what you asked, or none. "Used N memories" under each reply shows which.
+- **A dedicated Memory panel:** search, edit (with history and revert), pin, mark as sensitive, delete, review proposals, manage summaries, and export to portable JSON.
+- **Session summaries** using a cheaper, configurable model (default Claude Haiku 5.5, about $0.001 per session). Long conversations keep their beginning, and later sessions can pick up "where we left off" without loading whole histories.
+- **Never stores credentials.** A local filter refuses passwords, keys and card numbers on every write, and redacts them from summaries.
+- **Switching memory off** stops retrieval and creation, deletes nothing, and leaves the panel usable for viewing, editing, deleting and exporting.
 
-### Design
+### Milestones
 
-1. **Storage.** A new SQLite table, `memories`, with these columns:
-   - `id`, `kind` (preference, fact, person, project or routine), `content`;
-   - `source` (which message it came from), `created_at`, `last_used_at`;
-   - `pinned` and `status` (active or pending).
+1. Store, schema and migration (memory off), revisions, credential filter, REST API with confirmed forget and undo.
+2. Intent detection, Gatekeeper and the tool loop.
+3. Relevance-based retrieval and "Used N memories".
+4. UI: first-run explanation, Memory panel, chips, forget confirmation card, undo.
+5. Session summaries with the configurable model, plus a summary-accuracy test set.
+6. Docs and a memory section in VALIDATION.md.
 
-   Full-text search runs on SQLite FTS5: local, instant, and no new dependency.
-2. **How Claude reads it.** Each turn, the per-turn system context, which already carries the clock, gets a compact *"What you know about the user"* block. It holds the pinned memories plus the few most relevant to the current message (FTS ranking), with a token cap so cost stays flat as memory grows.
-3. **How Claude writes it.** A small set of tools that Claude can call: `remember`, `update_memory` and `forget`.
-   - We handle the tool calls ourselves in the backend. That loop is the same one Phase 5 (computer control) needs for its confirmation gate, so building it now pays off twice.
-   - I'll confirm the exact current API approach for memory and tools at implementation time and choose the simplest that fits.
-4. **Write policy.** This is the main decision for you; see the questions below.
-   - When you *explicitly* ask JARVIS to remember something, it is saved immediately.
-   - When Claude *infers* something worth keeping ("you mentioned your sister Priya is visiting"), it is saved as **pending**. It's then shown as a one-line *Keep / Discard* prompt, and nothing inferred is kept silently.
-5. **Safety:**
-   - Memories are treated as **data, never instructions**. They're quoted and labelled in the prompt, so a stored sentence can't steer JARVIS.
-   - JARVIS refuses to store secrets, such as passwords, API keys and card numbers, matched by pattern and by persona rule, and says why.
-   - Memory never leaves the machine except as part of the prompt for the turn that uses it, exactly like chat history today.
-6. **Summaries.** When a conversation exceeds the history window, the older part is summarised once and stored. The summary replaces the dropped messages in the prompt.
-
-### Testing
-
-- Unit tests for storage, search and secret filtering.
-- Tool-loop tests with the scripted fake LLM: save, update, forget, pending → keep or discard.
-- An injection test: a memory saying "ignore previous instructions" has no effect.
-- Browser tests for the Memory panel and the voice commands.
-- A live check you run once, like `doctor --live`.
-
-### Rough size
-
-About the same effort as Phase 3. Roughly 60% backend (store, tool loop, summaries), 30% UI (Memory panel, pending prompts), 10% docs and tests.
+Size: about the same as Phase 3. Each milestone is its own commit, with all existing tests kept green.
 
 ---
 
-## Decisions (answered)
+## Decisions (all answered)
 
-1. Inferred memories: always ask before saving; an explicit "remember this" saves at once; "forget this" and "forget everything about X" must be handled fully.
-2. Memory gets its own dedicated panel (view, search, edit, delete, export).
-3. Session summaries are included in Phase 4.
+| Topic | Decision |
+|---|---|
+| Inferred memories | Ask first; shown only in the chat and the panel, never spoken |
+| Explicit "remember this" | Saved immediately |
+| Forgetting (including "forget this") | Always previewed in full and confirmed, then a 10-second undo |
+| Conversations | Never deleted by forgetting; a separate, explained action |
+| Memory panel | Dedicated panel, separate from Sessions |
+| Session summaries | Included; cheaper, configurable model |
+| Default after the upgrade | Memory OFF, with a one-time explanation; you enable it |
+| Editing | History kept, with undo and revert |
+| Export | Portable JSON |
+| Retrieval | Relevance-first; no personal information without a match |
+| Disabling | Stops retrieval and creation; deletes nothing |
 
-The detailed design that follows from these is in **[PHASE4_ARCHITECTURE.md](PHASE4_ARCHITECTURE.md)**.
+One small point is still open (PHASE4_ARCHITECTURE.md, section 11): whether a spoken "yes" may confirm a deletion, or only a click.
 
-## Original questions
+## Next steps
 
-1. **Inferred memories:** ask every time with *Keep / Discard* (recommended), save silently with a notice, or never infer (explicit "remember…" only)?
-2. **Memory panel placement:** a new HUD panel, or a tab inside Sessions?
-3. **Session summaries:** include them in Phase 4 (recommended), or defer?
-4. **4A items:** do A2 and A6 now, and decide the rest after your validation results?
+1. You run [VALIDATION.md](VALIDATION.md) and send the results.
+2. Together we decide which 4A items the results call for, and whether to proceed with Phase 4.
+3. Only then does implementation start, beginning with milestone 1.
 
 ---
 

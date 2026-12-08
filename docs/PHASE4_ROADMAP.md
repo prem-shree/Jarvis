@@ -34,6 +34,13 @@ The full technical design (revision 2, incorporating all your decisions) is **[P
 - **Off until you switch it on.** After the upgrade, memory is OFF. A one-time explanation shows how it works, and only *Turn memory on* enables it. Nothing is activated or summarised behind your back.
 - **"Remember that I take my coffee black."** Saved immediately, no second confirmation. The chat shows *Saved · Edit · Undo*.
 - **Inferred suggestions** ("your sister Priya lives in Leeds") wait as **pending proposals**. They appear in the chat and the Memory panel only, are never spoken, and can be reviewed later.
+- **Spoken confirmation of deletions, with strict safeguards.**
+  - JARVIS speaks only a count ("3 memories about Priya"), never the memories themselves.
+  - The full list stays on screen, and Confirm and Cancel are always available.
+  - A "yes" counts only as your very next utterance after the question, within 30 s, with the card visible, recognised with high confidence and in a quiet room.
+  - Anything hedged, uncertain or possibly from someone else means no deletion: JARVIS asks once more, then falls back to the button.
+  - Claude itself can never confirm a deletion.
+  - Voice confirmation can be switched off entirely.
 - **"Forget this" / "forget everything about X".** Always previewed: every affected memory is listed together, plus the summaries that would be rewritten. Deletion happens only after you confirm, followed by a 10-second undo. **Conversations are never deleted as part of forgetting;** that is a separate, explained action.
 - **Relevant memories only.** Each request carries at most a few memories that match what you asked, or none. "Used N memories" under each reply shows which.
 - **A dedicated Memory panel:** search, edit (with history and revert), pin, mark as sensitive, delete, review proposals, manage summaries, and export to portable JSON.
@@ -45,6 +52,7 @@ The full technical design (revision 2, incorporating all your decisions) is **[P
 
 1. Store, schema and migration (memory off), revisions, credential filter, REST API with confirmed forget and undo.
 2. Intent detection, Gatekeeper and the tool loop.
+   - 2b. Voice confirmation: speech-recognition confidence, the safeguard checks, fixed spoken templates, and their full test matrix.
 3. Relevance-based retrieval and "Used N memories".
 4. UI: first-run explanation, Memory panel, chips, forget confirmation card, undo.
 5. Session summaries with the configurable model, plus a summary-accuracy test set.
@@ -61,6 +69,7 @@ Size: about the same as Phase 3. Each milestone is its own commit, with all exis
 | Inferred memories | Ask first; shown only in the chat and the panel, never spoken |
 | Explicit "remember this" | Saved immediately |
 | Forgetting (including "forget this") | Always previewed in full and confirmed, then a 10-second undo |
+| Spoken confirmation | Allowed, with strict safeguards: summary-only speech, list on screen, direct answers only, rejected when uncertain, buttons always available |
 | Conversations | Never deleted by forgetting; a separate, explained action |
 | Memory panel | Dedicated panel, separate from Sessions |
 | Session summaries | Included; cheaper, configurable model |
@@ -70,7 +79,7 @@ Size: about the same as Phase 3. Each milestone is its own commit, with all exis
 | Retrieval | Relevance-first; no personal information without a match |
 | Disabling | Stops retrieval and creation; deletes nothing |
 
-One small point is still open (PHASE4_ARCHITECTURE.md, section 11): whether a spoken "yes" may confirm a deletion, or only a click.
+No design questions remain open. PHASE4_ARCHITECTURE.md revision 3 is the final version for your approval.
 
 ## Next steps
 

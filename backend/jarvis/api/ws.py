@@ -13,6 +13,7 @@ Client -> server (JSON):
     {"type": "tts_stop"}                            # stop speaking only
     {"type": "wake_now"}                            # wake-word mode: listen now (no phrase)
     {"type": "wake_monitor", "on": bool}            # wake-word test panel open/closed
+    {"type": "forget_card_visible", "request_id": "...", "visible": bool}  # card really on screen
 Client -> server (binary): 16 kHz mono int16 little-endian microphone PCM.
 
 Server -> client (JSON):
@@ -24,7 +25,9 @@ Server -> client (JSON):
     voice_settings{settings}, wake{model, score, source}, wake_rejected,
     wake_level{score, threshold, phase, playing, stats} and wake_check{confirmed, heard}
     (only while the test panel is open), latency{first_token_ms, first_audio_ms, total_ms}
-    (voice_state also carries mode: manual|wake and phase: off|listening|armed|awake)
+    (voice_state also carries mode: manual|wake and phase: off|listening|armed|awake),
+    memory_forget_voice{request_id, state: listening|closed, reason}, memory_forget_answer{request_id,
+    via: voice|typed, result: deleted|cancelled|button_required|changed|invalid|discarded, message}
 Server -> client (binary): uint32 LE speech_id + int16 LE PCM at tts_start's rate.
 """
 
@@ -41,6 +44,8 @@ from typing import Any
 import anyio
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
+from jarvis.api.answers import AnswerController
+from jarvis.memory import intent as memory_intent
 from jarvis.voice.session import Listener, Speaker
 from jarvis.voice.text import speakable
 from jarvis.voice.wakeword import model_label
@@ -72,6 +77,10 @@ class Session:
         self.listener = Listener(voice, self.send, self._on_speech_start,
                                  self.app_state.settings.recordings_dir, on_wake=self._on_wake)
         self.speaker = Speaker(voice, self._speaker_send, self.send_bytes)
+        # Answers to deletion cards opened on this connection (section 4.5).
+        self.answers = AnswerController(self.id, self.app_state.memory, voice.stt, self.send,
+                                        self.speaker.say, lambda: self.listener.audio_clock)
+        self.listener.answer_hook = self.answers
 
     async def send(self, payload: dict[str, Any]) -> None:
         async with self._send_lock:
@@ -157,6 +166,8 @@ class Session:
         with contextlib.suppress(Exception):
             await self.speaker.stop(notify=False)
         with contextlib.suppress(Exception):
+            self.answers.close()
+        with contextlib.suppress(Exception):
             # Section 4.5f: the connection dropping closes its confirmation cards.
             await self.app_state.memory.forget.cancel_where(lambda r: r.session_id == self.id, "disconnected")
 
@@ -176,6 +187,7 @@ class Session:
         elif kind == "cancel":
             stopped_turn = await self._cancel_turn()
             stopped_speech = await self.speaker.stop(notify=True)
+            await self.answers.speech_interrupted()
             if stopped_turn:
                 await self.send({"type": "cancelled"})
             if stopped_turn or stopped_speech:
@@ -188,11 +200,19 @@ class Session:
                     or source not in ("text", "voice")):
                 await self.send({"type": "error", "message": "Malformed chat message."})
                 return
+            if source == "text" and await self.answers.typed(text, conv_id):
+                # A typed answer to this connection's open deletion card,
+                # decided by fixed rules (never sent to Claude).
+                await self.send({"type": "status", "state": "idle"})
+                return
+            if source == "voice":
+                self.answers.user_input()
             # A new message interrupts any reply (and speech) still in progress.
             if await self._cancel_turn():
                 await self.send({"type": "cancelled"})
             if self.speaker.active:
                 await self.speaker.stop(notify=True)
+            await self.answers.speech_interrupted()
             prefs = self.app_state.voice.prefs
             speak = prefs.speak_replies if source == "voice" else prefs.speak_typed
             self._latency = {"t0": time.monotonic(), "first_token": None,
@@ -216,6 +236,13 @@ class Session:
                 await self.app_state.activity.record("voice", "microphone off", "turned off by user")
         elif kind == "playback":
             self.client_playing = bool(msg.get("active"))
+            await self.answers.playback_changed(self.speaker, self.client_playing)
+        elif kind == "forget_card_visible":
+            rid, visible = msg.get("request_id"), msg.get("visible")
+            if not isinstance(rid, str) or not isinstance(visible, bool):
+                await self.send({"type": "error", "message": "Malformed forget_card_visible."})
+                return
+            await self.answers.visibility(rid, visible)
         elif kind == "tts_preview":
             text = msg.get("text")
             if not isinstance(text, str) or not text.strip():
@@ -256,6 +283,7 @@ class Session:
     async def _barge_in(self, detail: str) -> None:
         stopped_turn = await self._cancel_turn()
         await self.speaker.stop(notify=True)
+        await self.answers.speech_interrupted()
         self.client_playing = False
         if stopped_turn:
             await self.send({"type": "cancelled"})
@@ -264,18 +292,45 @@ class Session:
 
     async def _run_turn(self, text: str, conv_id: str | None, speak: bool, spoken: bool = False) -> None:
         speaking = False
+        memory = self.app_state.memory
+        # A turn that may open a deletion card isn't spoken as it streams: if a
+        # card opens, a fixed count-only template is spoken instead of
+        # Claude's text (section 4.5a), so memory text is never read out.
+        hold = speak and memory.enabled and memory_intent.detect(text).forget
+        reference = self.listener.last_reference if spoken else None
+        opened: list[str] = []
         try:
             async for event in self.app_state.assistant.handle_turn(text, conv_id, spoken=spoken,
                                                                      session_id=self.id):
                 await self.send(event)
                 kind = event["type"]
+                if kind == "memory_forget_request":
+                    opened.append(event["request"]["request_id"])
                 if kind == "delta" and self._latency is not None and self._latency["first_token"] is None:
                     self._latency["first_token"] = time.monotonic()
+                if kind == "done" and opened:
+                    prompt = None
+                    for i, rid in enumerate(opened):
+                        p = await self.answers.card_opened(
+                            rid, spoken_turn=spoken, speak=speak and i == 0, reference=reference,
+                            mic_on=self.listener.active)
+                        prompt = prompt or p
+                    if speak:
+                        await self.speaker.stop(notify=speaking)
+                        if prompt:
+                            sid = await self.speaker.say(prompt)
+                            self.answers.bind_prompt(opened[0], sid)
+                            speaking = True
+                    else:
+                        await self._report_latency(audio=False)
+                    continue
                 if kind == "done" and not speak:
                     await self._report_latency(audio=False)
                 if not speak:
                     continue
                 if kind == "delta":
+                    if hold:
+                        continue
                     if not speaking:
                         await self.speaker.begin()
                         speaking = True

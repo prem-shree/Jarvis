@@ -67,7 +67,7 @@ Progress (each milestone is a separate commit with its own tests):
 |---|---|
 | 1. Store, schema, migration, credential filter, REST, forget and undo | **Done** |
 | 2. Intent detection, Gatekeeper, tool loop | **Done** |
-| 2b. Optional voice confirmation | Not started |
+| 2b. Optional voice confirmation | **Done** (automated tests; not yet validated on your hardware) |
 | 3. Retrieval and "Used N memories" | Not started |
 | 4. UI | Not started |
 | 5. Session summaries | Not started |
@@ -86,7 +86,19 @@ Notes on milestone 2 (interpretations of the architecture, not changes to it):
 
 - **Memory off and "remember that…":** the request to Claude is byte-for-byte the Phase 3 request (no tools, the Phase 3 persona). After the reply, the chat alone (never speech) shows a note that memory is switched off and how to turn it on.
 - **Tool-round cap:** after 4 tool rounds the next request uses `tool_choice: none`. If a model still returns a tool call, it is not run and the loop ends.
-- **Typed "yes" in chat never confirms a deletion.** Only the on-screen button confirms (or, from milestone 2b, a spoken answer inside the card's single voice window, when enabled).
+- **Answers to a card** are decided by fixed rules, never by Claude (milestone 2b, below).
+
+Notes on milestone 2b (how the approved rules were made concrete):
+
+- **Typed answers** (section 4.4 step 3 and 4.5e): the next typed message in the same connection and conversation, within 30 seconds of the reply that opened the card, with the card reported visible, under rules a–c. They work whether or not spoken confirmation is on. Anything else is an ordinary message. Answers are not sent to Claude and are not added to the conversation history.
+- **The second decode** (section 4.5d says "beam 5 with a different temperature"): faster-whisper uses beam search only at temperature 0, so the second decode samples at temperature 0.2 and keeps the best of 5 candidates.
+- **Numbers the design left open:** a pause of 300 ms or more splits an answer into two speech segments; "speech before the answer" means at least 3 speech-like VAD frames (about 100 ms) in the 2 seconds before, while JARVIS was silent, and the VAD must have seen at least 90% of that time; loudness differing by more than 12 dB, or pitch by a ratio above 1.6, is a mismatch. These are coarse heuristics, not speaker identification.
+- **Voice answers need a spoken request.** The loudness and pitch check compares with the request that opened the card. If that request was typed, there is no reference, so no voice window opens; the button and a typed answer remain.
+- **A prompt that doesn't finish opens no window.** If JARVIS is interrupted while asking (you speak, press Stop or send a message), the voice window for that card is closed for good.
+- **Any other input closes the windows.** After a card opens, the next thing you say or type is its only chance; a different request is handled normally and the card waits for the button.
+- **Speech is held in a possible forget turn.** When memory is on and your message asks to forget something, the reply isn't spoken while it streams. If a card opens, only the fixed count-only prompt is spoken; otherwise the full reply is spoken when it is complete.
+
+Measured with the real models (synthetic Piper voices, not your voice or room; `tests/test_voice_confirm_real.py`): "Yes, delete them" from the requesting voice was accepted. Every second-person, TV and echo fixture was rejected: by pitch mismatch, loudness mismatch, low recognition confidence, or because the first utterance was a different request. In "you say no while another person says yes", Whisper heard only "Yes."; only the coarse pitch check stopped it. A second person with a similar voice could get through in that case. This is the residual risk section 4.5d describes, and why the setting is off by default. With the approved confidence thresholds, some clean answers are also rejected (for one synthetic voice a plain "Yes." scored below −0.4): the result is "please use the button", never a deletion.
 
 Size: about the same as Phase 3. Each milestone is its own commit, with all existing tests kept green.
 

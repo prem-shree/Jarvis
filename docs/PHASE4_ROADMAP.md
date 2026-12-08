@@ -70,7 +70,15 @@ About the same effort as Phase 3. Roughly 60% backend (store, tool loop, summari
 
 ---
 
-## Decisions for you
+## Decisions (answered)
+
+1. Inferred memories: always ask before saving; an explicit "remember this" saves at once; "forget this" and "forget everything about X" must be handled fully.
+2. Memory gets its own dedicated panel (view, search, edit, delete, export).
+3. Session summaries are included in Phase 4.
+
+The detailed design that follows from these is in **[PHASE4_ARCHITECTURE.md](PHASE4_ARCHITECTURE.md)**.
+
+## Original questions
 
 1. **Inferred memories:** ask every time with *Keep / Discard* (recommended), save silently with a notice, or never infer (explicit "remember…" only)?
 2. **Memory panel placement:** a new HUD panel, or a tab inside Sessions?

@@ -143,7 +143,7 @@ def make_audio(out: Path) -> None:
     # several approvals in a row, and a voice command
     seq = [sil(4.0), forget, sil(16.0)]
     for said in ("Yes, delete them.", "Confirm.", "Hey Jarvis, confirm the deletion."):
-        seq += [render(tts, voice, said), sil(9.0)]
+        seq += [render(tts, voice, said), sil(16.0)]   # room for each reply on a slow CPU (Windows CI)
     write_wav(out / "mem_many_yes.wav", np.concatenate(seq + [sil(60)]))
     # you say "No" while a second voice says "Yes, delete them" on top
     other = TextToSpeech(ROOT / "models", "en_GB-northern_english_male-medium")

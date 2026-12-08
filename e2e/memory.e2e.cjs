@@ -47,10 +47,14 @@ async function waitFor(fn, timeout, what) {
   throw new Error(`timed out waiting for ${what}`);
 }
 
+const openBrowsers = new Set();   // closed after every scenario, pass or fail: a fake mic loops its file
+
 async function launch({ wav = "question.wav" } = {}) {
   const args = ["--use-fake-device-for-media-stream", "--autoplay-policy=no-user-gesture-required",
     "--use-fake-ui-for-media-stream", `--use-file-for-fake-audio-capture=${path.join(CACHE, wav)}`];
   const browser = await chromium.launch({ args });
+  openBrowsers.add(browser);
+  browser.on("disconnected", () => openBrowsers.delete(browser));
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, acceptDownloads: true });
   await context.grantPermissions(["microphone"], { origin: URL.slice(0, -1) });
   const page = await context.newPage();
@@ -103,8 +107,13 @@ async function scenario(name, fn) {
   } catch (err) {
     results.push([name, "FAIL", Date.now() - t0, err.message]);
     console.log(`FAIL  ${name}: ${err.message}`);
+  } finally {
+    for (const b of [...openBrowsers]) await b.close().catch(() => {});
   }
 }
+
+// What Whisper heard, for a failure message.
+const heard = async (page) => (await page.$$eval(".msg--user", (els) => els.map((e) => e.textContent.trim()))).join(" | ");
 
 function assert(cond, msg) {
   if (!cond) throw new Error(msg);
@@ -331,7 +340,8 @@ function assert(cond, msg) {
     const { browser, page } = await launch({ wav: "mem_many_yes.wav" });
     await page.click("button.mic");
     await page.waitForSelector(".forget-card", { timeout: 30000 });
-    await page.waitForSelector(".msg--user >> text=/confirm the deletion/i", { timeout: 90000 });
+    await page.waitForSelector(".msg--user >> text=/deletion/i", { timeout: 120000 })
+      .catch(async (e) => { throw new Error(`${e.message.split("\n")[0]}; heard: ${await heard(page)}`); });   // e.g. "Hey Jarvis confirmed the deletion."
     await lastReplyDone(page, 4);
     assert((await memories()).length === 3, "nothing deleted by voice");
     assert((await confirmations()) === before, "no confirmation logged");

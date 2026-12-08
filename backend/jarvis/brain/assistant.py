@@ -1,0 +1,93 @@
+"""Conversation orchestrator: one user turn in, a stream of UI events out.
+
+Owns the turn lifecycle (persist the user's message, build context, stream
+the model, persist the reply, log activity, handle interruption) so that the
+transport layer (WebSocket today, voice pipeline later) stays thin.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from collections.abc import AsyncIterator
+from typing import Any
+
+from jarvis.brain.llm import LLMService, LLMUnavailable
+from jarvis.config import Settings
+from jarvis.core.activity import ActivityLogger
+from jarvis.storage.db import AsyncDatabase
+
+MAX_INPUT_CHARS = 32_000
+
+
+def make_title(text: str, limit: int = 60) -> str:
+    title = " ".join(text.split())
+    return title if len(title) <= limit else title[: limit - 1].rstrip() + "…"
+
+
+class Assistant:
+    def __init__(self, settings: Settings, db: AsyncDatabase, llm: LLMService, activity: ActivityLogger):
+        self.settings = settings
+        self.db = db
+        self.llm = llm
+        self.activity = activity
+
+    async def handle_turn(self, text: str, conversation_id: str | None) -> AsyncIterator[dict[str, Any]]:
+        text = text.strip()
+        if not text:
+            yield {"type": "error", "message": "Empty message."}
+            return
+        if len(text) > MAX_INPUT_CHARS:
+            yield {"type": "error", "message": f"Message too long (max {MAX_INPUT_CHARS:,} characters)."}
+            return
+
+        conv = await self.db.get_conversation(conversation_id) if conversation_id else None
+        if conv is None:
+            conv = await self.db.create_conversation(make_title(text))
+            await self.activity.record("conversation", "started", conv["title"])
+        yield {"type": "conversation", "conversation": conv}
+
+        user_msg = await self.db.add_message(conv["id"], "user", text)
+        yield {"type": "user_message", "message": user_msg}
+
+        history = await self.db.get_messages(conv["id"], limit=self.settings.history_messages)
+        started = time.perf_counter()
+        first_token_at: float | None = None
+        parts: list[str] = []
+        yield {"type": "status", "state": "processing"}
+
+        try:
+            async for ev in self.llm.stream_reply(history):
+                if ev.type == "thinking":
+                    yield {"type": "status", "state": "thinking"}
+                elif ev.type == "delta":
+                    if first_token_at is None:
+                        first_token_at = time.perf_counter()
+                        yield {"type": "status", "state": "responding"}
+                    parts.append(ev.text)
+                    yield {"type": "delta", "text": ev.text}
+                elif ev.type == "done":
+                    elapsed = time.perf_counter() - started
+                    meta = {
+                        **ev.info,
+                        "latency_ms": round(elapsed * 1000),
+                        "first_token_ms": round((first_token_at - started) * 1000) if first_token_at else None,
+                    }
+                    reply = await self.db.add_message(conv["id"], "assistant", ev.text, meta)
+                    await self.activity.record(
+                        "ai", "replied",
+                        f"{meta.get('output_tokens') or '?'} tokens in {elapsed:.1f}s",
+                    )
+                    yield {"type": "done", "message": reply}
+        except asyncio.CancelledError:
+            # Interrupted by the user: keep what was said so context stays coherent.
+            partial = "".join(parts).strip()
+            if partial:
+                await asyncio.shield(
+                    self.db.add_message(conv["id"], "assistant", partial + " …", {"interrupted": True})
+                )
+            await asyncio.shield(self.activity.record("ai", "interrupted", "Reply stopped by user"))
+            raise
+        except LLMUnavailable as exc:
+            await self.activity.record("ai", "error", str(exc), status="error")
+            yield {"type": "error", "message": str(exc)}

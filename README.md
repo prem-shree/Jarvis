@@ -194,6 +194,7 @@ models/                            downloaded speech models (git-ignored)
 docs/ARCHITECTURE.md
 docs/SETUP_AND_TESTING.md          install + GPU + test checklist for a real machine
 docs/VALIDATION.md                 hardware validation with pass marks + results template
+docs/PHASE4_ROADMAP.md             Phase 4 proposal (persistent memory + hardening), for review
 scripts/                           setup / run (-Open) / autostart (Windows) / dev / download_models / doctor
 ```
 

@@ -9,8 +9,9 @@
 Checks Python and packages, .env / API key (never printed), the UI build,
 speech + wake-word models, a real Piper -> Whisper round trip, wake-word
 detection, the NVIDIA GPU (driver, CUDA libraries, a crash-safe self-test and
-a CPU-vs-GPU speed comparison), privacy settings (read-only) and, with
---live, Claude itself.
+a CPU-vs-GPU speed comparison, including small.en when it is used on the
+GPU), privacy settings and memory state (both read-only) and, with --live,
+Claude itself.
 Exit code 0 = ready, 1 = something needs fixing (see FAIL lines).
 """
 
@@ -19,6 +20,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import importlib
+import json
 import os
 import shutil
 import socket
@@ -113,6 +115,13 @@ def check_models(s) -> dict:
     found["whisper"] = (whisper / "model.bin").exists()
     report("ok" if found["whisper"] else "fail", f"Whisper '{s.stt_model}'",
            str(whisper) if found["whisper"] else "missing. Run: python scripts/download_models.py")
+    found["gpu_model"] = bool(s.stt_gpu_model) and s.stt_gpu_model != s.stt_model \
+        and (s.models_dir / "whisper" / s.stt_gpu_model / "model.bin").exists()
+    if s.stt_gpu_model and s.stt_gpu_model != s.stt_model:
+        report("info", f"Whisper '{s.stt_gpu_model}' (used instead on a working GPU)",
+               "installed" if found["gpu_model"]
+               else f"not downloaded; the GPU would use '{s.stt_model}'. "
+                    f"Run: python scripts/download_models.py --whisper {s.stt_gpu_model}")
     from jarvis.voice.tts import TextToSpeech
     from jarvis.voice.wakeword import WakeWordEngine
 
@@ -228,18 +237,24 @@ def check_gpu(s, found, benchmark: bool) -> None:
     audio = speech_sample(s, "Hey Jarvis, remind me to call my mother tomorrow at nine in the morning.")
     timings = {}
     seconds = len(audio) / 16000
-    for device, compute in (("cpu", "int8"), ("cuda", "float16")):
-        stt = SpeechToText(s.models_dir, s.stt_model, device, compute, s.stt_language)
+    runs = [("cpu", "int8", s.stt_model), ("cuda", "float16", s.stt_model)]
+    if found.get("gpu_model"):
+        runs.append(("cuda", "float16", s.stt_gpu_model))      # what JARVIS actually uses on this GPU
+    for device, compute, model in runs:
+        stt = SpeechToText(s.models_dir, model, device, compute, s.stt_language)
         stt.load()
         stt.transcribe(audio, True)                     # warm-up
         t0 = time.perf_counter()
         for _ in range(3):
             text = stt.transcribe(audio, True)
-        timings[device] = (time.perf_counter() - t0) / 3
-        report("ok", f"Whisper {s.stt_model} on {device.upper()}", f"{timings[device] * 1000:.0f} ms for {seconds:.1f} s of speech: \"{text}\"")
-    report("info", "GPU speed-up", f"{timings['cpu'] / timings['cuda']:.1f}x. "
-           "With a GPU, a larger model is affordable: download_models.py --whisper small.en "
-           "and set JARVIS_STT_MODEL=small.en")
+        timings[(device, model)] = (time.perf_counter() - t0) / 3
+        report("ok", f"Whisper {model} on {device.upper()}",
+               f"{timings[(device, model)] * 1000:.0f} ms for {seconds:.1f} s of speech: \"{text}\"")
+    report("info", "GPU speed-up", f"{timings[('cpu', s.stt_model)] / timings[('cuda', s.stt_model)]:.1f}x "
+           f"({s.stt_model}, CPU vs GPU)")
+    if found.get("gpu_model"):
+        report("info", "Speech recognition model on this GPU",
+               f"{s.stt_gpu_model}: {timings[('cuda', s.stt_gpu_model)] * 1000:.0f} ms for {seconds:.1f} s of speech")
 
 
 def check_privacy(s) -> None:
@@ -288,6 +303,38 @@ def check_privacy(s) -> None:
     if sys.platform == "win32":
         link = Path(os.environ.get("APPDATA", "")) / r"Microsoft\Windows\Start Menu\Programs\Startup\JARVIS.lnk"
         report("info", "Starts with Windows", "yes (scripts\\autostart.ps1 -Disable to stop)" if link.exists() else "no")
+
+
+def check_memory(s) -> None:
+    """Memory settings and counts, read from the database (nothing is changed)."""
+    section("Memory (Phase 4)")
+    if not s.db_path.exists():
+        report("info", "Memory is off", "no database yet (default after installing)")
+        report("info", "Deleting memories", "only with the on-screen Forget button; nothing spoken or typed in the chat confirms")
+        return
+    import sqlite3
+
+    try:
+        con = sqlite3.connect(f"file:{s.db_path}?mode=ro", uri=True)
+        try:
+            row = con.execute("SELECT value FROM settings WHERE key = 'memory_prefs'").fetchone()
+            prefs = json.loads(row[0]) if row else {}
+            counts = dict(con.execute("SELECT status, COUNT(*) FROM memories GROUP BY status").fetchall())
+            summaries = con.execute("SELECT COUNT(*) FROM conversation_summaries").fetchone()[0]
+        finally:
+            con.close()
+    except (sqlite3.Error, ValueError) as exc:
+        report("info", "Memory not set up yet", f"the database has no memory tables ({exc}); they are created at start-up")
+        report("info", "Deleting memories", "only with the on-screen Forget button; nothing spoken or typed in the chat confirms")
+        return
+    on = bool(prefs.get("enabled"))
+    report("info", f"Memory is {'on' if on else 'off'}",
+           f"{counts.get('active', 0)} memories, {counts.get('pending', 0)} pending suggestions, "
+           f"{summaries} session summaries" + ("" if on else "; off means nothing is retrieved, saved or summarised"))
+    if on:
+        report("info", "Session summaries", f"{'on' if prefs.get('session_summaries', True) else 'off'}; "
+               f"model {s.summary_model} (effort {s.summary_effort})")
+    report("info", "Deleting memories", "only with the on-screen Forget button; nothing spoken or typed in the chat confirms")
 
 
 def check_live(s) -> None:
@@ -387,6 +434,7 @@ def main() -> int:
         check_speech(s, found)
     check_gpu(s, found, benchmark=not args.quick)
     check_privacy(s)
+    check_memory(s)
     if args.live_summaries:
         check_live_summaries(s)
     if args.live_memory:

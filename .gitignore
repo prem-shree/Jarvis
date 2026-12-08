@@ -24,3 +24,6 @@ e2e/.cache/
 # Root-level tooling (CI installs playwright here)
 /node_modules/
 /package-lock.json
+
+# Hardware validation output (docs/VALIDATION.md); sent back, not committed
+/validation/

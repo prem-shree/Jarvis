@@ -149,12 +149,14 @@ Expected doctor output:
 [ OK ] CUDA devices visible to CTranslate2: 1
 [ OK ] GPU self-test passed: Whisper ran on the GPU (float16) (...)
 [ OK ] JARVIS will use the GPU for Whisper: JARVIS_STT_DEVICE=auto
-[ OK ] Whisper base.en on CPU: ... ms per sentence
-[ OK ] Whisper base.en on CUDA: ... ms per sentence
-[INFO] GPU speed-up: ...x
+[ OK ] Whisper base.en on CPU: ... ms for 5.x s of speech: "..."
+[ OK ] Whisper base.en on CUDA: ... ms for 5.x s of speech: "..."
+[ OK ] Whisper small.en on CUDA: ... ms for 5.x s of speech: "..."
+[INFO] GPU speed-up: ...x (base.en, CPU vs GPU)
+[INFO] Speech recognition model on this GPU: small.en: ... ms for 5.x s of speech
 ```
 
-In the app, **Subsystems → Speech recognition** reads `ONLINE · GPU`, and **Voice → Recognition** shows `whisper base.en · GPU float16`. Both appear after the first time the mic is used, when the model loads.
+The `small.en` lines appear when it is downloaded (`setup.ps1` does this when it finds an NVIDIA GPU). In the app, **Subsystems → Speech recognition** reads `ONLINE · GPU`, and **Voice → Recognition** shows `whisper small.en · GPU float16` (`base.en` if small.en isn't downloaded). Both appear after the first time the mic is used, when the model loads.
 
 | Problem | Fix |
 |---|---|
@@ -298,7 +300,7 @@ Deletions are confirmed **only** with the card's button. Saying or typing "yes" 
 
 ### Full hardware validation
 
-To validate the GPU, wake-word accuracy, false activations through speakers, latency, privacy, auto-start, and memory on this laptop, see **[VALIDATION.md](VALIDATION.md)**. It uses the **Voice → Test** panel (live wake-word score, counts and timings) and gives a pass mark for each step.
+To validate the GPU, wake-word accuracy, false activations through speakers, latency, privacy, auto-start, and memory on this laptop, see **[VALIDATION.md](VALIDATION.md)**. It gives the exact PowerShell commands, the output to expect and a pass mark for each step, and uses the **Voice → Test** panel (live wake-word score, counts and timings). You send back its results template with `validation\doctor.txt`, `memory.txt` and `summaries.txt`.
 
 ### G. Automated tests (optional, for development)
 

@@ -4,7 +4,7 @@ A personal AI assistant that runs locally, with a cinematic HUD interface, a Pyt
 
 ![JARVIS HUD](docs/screenshots/phase1-hud.png)
 
-**Status: Phases 1–4 of 8 are implemented** (Phase 4, persistent memory, is tested automatically and in Windows CI but not yet validated on real hardware). New here? Follow **[docs/SETUP_AND_TESTING.md](docs/SETUP_AND_TESTING.md)**: install, API key, GPU check, and a step-by-step test checklist. To validate on your own hardware (GPU speed-up, wake-word accuracy, false activations through speakers, latency, privacy, start with Windows, memory and spoken confirmation), use **[docs/VALIDATION.md](docs/VALIDATION.md)**.
+**Status: Phases 1–4 of 8 are implemented** (Phase 4, persistent memory, is tested automatically and in Windows CI but not yet validated on real hardware). New here? Follow **[docs/SETUP_AND_TESTING.md](docs/SETUP_AND_TESTING.md)**: install, API key, GPU check, and a step-by-step test checklist. To validate on your own hardware (GPU speed-up, wake-word accuracy, false activations through speakers, latency, privacy, start with Windows, memory, and that nothing spoken can approve a deletion), use **[docs/VALIDATION.md](docs/VALIDATION.md)**: exact commands, expected output and a results template.
 
 - **Phase 1:** streaming chat, saved sessions, interruption, activity log, and the HUD.
 - **Phase 2:** local voice. Silero VAD and faster-whisper handle speech recognition, and Piper speaks the replies. Listening is continuous, so there is no push-to-talk. You can interrupt JARVIS by talking over it. The HUD shows live transcription and is driven by real audio, and voice settings persist.

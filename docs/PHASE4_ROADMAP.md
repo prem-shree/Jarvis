@@ -178,7 +178,7 @@ No design questions remain open. Revision 5 (removing spoken confirmation) is yo
 
 ## Next steps
 
-1. You run [VALIDATION.md](VALIDATION.md) on the Alienware, including step 7, and send the results template plus `doctor.txt`, `memory.txt` and `summaries.txt`.
+1. You run [VALIDATION.md](VALIDATION.md) on the Alienware, including step 7, and send the results template plus `validation\doctor.txt`, `memory.txt` and `summaries.txt`. Hardware validation is complete only once those results are in.
 2. From your results: whether to do the deferred 4A items (A1, A5, A7), whether `small.en` and the summary model are the right defaults, and any fixes. Then Phase 5.
 
 ---

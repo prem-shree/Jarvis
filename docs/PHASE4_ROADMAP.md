@@ -68,7 +68,7 @@ Progress (each milestone is a separate commit with its own tests):
 | 1. Store, schema, migration, credential filter, REST, forget and undo | **Done** |
 | 2. Intent detection, Gatekeeper, tool loop | **Done** |
 | 2b. Optional voice confirmation | **Done** (automated tests; not yet validated on your hardware) |
-| 3. Retrieval and "Used N memories" | Not started |
+| 3. Retrieval and "Used N memories" | **Done** |
 | 4. UI | Not started |
 | 5. Session summaries | Not started |
 | 6. Docs and validation | Not started |
@@ -97,6 +97,15 @@ Notes on milestone 2b (how the approved rules were made concrete):
 - **A prompt that doesn't finish opens no window.** If JARVIS is interrupted while asking (you speak, press Stop or send a message), the voice window for that card is closed for good.
 - **Any other input closes the windows.** After a card opens, the next thing you say or type is its only chance; a different request is handled normally and the card waits for the button.
 - **Speech is held in a possible forget turn.** When memory is on and your message asks to forget something, the reply isn't spoken while it streams. If a card opens, only the fixed count-only prompt is spoken; otherwise the full reply is spoken when it is complete.
+
+Notes on milestone 3:
+
+- **The relevance floor** is defined by matching terms, not by a bm25 number: a memory or session digest is sent only if at least one specific term of your own message matches it (stop words and very common words such as "today", "time" or "good" don't count). bm25 ranks what passes, with a small boost for memories used in the last 7 days. With a small personal store, raw bm25 values say little about relevance, so they aren't used as the cut-off.
+- **Follow-ups:** JARVIS's previous reply adds search terms only for short messages that refer back ("and what about her?", 8 words or fewer, with a pronoun). On its own it never brings memories into a request.
+- **Back-references** ("last time", "where were we", "we talked about"…) with no matching digest bring the two most recent digests of other sessions. Excluded sessions are never included.
+- **Sensitive memories** follow the same rule even when pinned: only when your own words name their subject.
+- `meta.memory_ids` lists exactly the memories a reply was given (from the context and from tool searches), and `meta.digest_ids` the session digests. The UI's "Used N memories" (milestone 4) reads them.
+- The rolling summary of the current conversation arrives with milestone 5.
 
 Measured with the real models (synthetic Piper voices, not your voice or room; `tests/test_voice_confirm_real.py`): "Yes, delete them" from the requesting voice was accepted. Every second-person, TV and echo fixture was rejected: by pitch mismatch, loudness mismatch, low recognition confidence, or because the first utterance was a different request. In "you say no while another person says yes", Whisper heard only "Yes."; only the coarse pitch check stopped it. A second person with a similar voice could get through in that case. This is the residual risk section 4.5d describes, and why the setting is off by default. With the approved confidence thresholds, some clean answers are also rejected (for one synthetic voice a plain "Yes." scored below −0.4): the result is "please use the button", never a deletion.
 

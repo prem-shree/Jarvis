@@ -16,6 +16,7 @@ from jarvis.brain.llm import LLMService, LLMUnavailable
 from jarvis.config import Settings
 from jarvis.core.activity import ActivityLogger
 from jarvis.memory import intent as intent_mod
+from jarvis.memory.context import MemoryContext
 from jarvis.memory.gate import TOOLS, Gatekeeper
 from jarvis.storage.db import AsyncDatabase
 
@@ -62,11 +63,18 @@ class Assistant:
         # context, exactly the Phase 3 request.
         gate: Gatekeeper | None = None
         llm_kwargs: dict[str, Any] = {}
+        used: list[int] = []
+        digests_used: list[str] = []
         if self.memory is not None and self.memory.enabled:
             gate = Gatekeeper(self.memory, text, conv["id"], user_msg["id"], session_id)
             llm_kwargs = {"tools": TOOLS, "run_tool": self._tool_runner(gate)}
+            previous = next((m["content"] for m in reversed(history[:-1]) if m["role"] == "assistant"), None)
+            ctx = await MemoryContext(self.memory).build(text, previous, conv["id"])
+            if ctx.block:
+                llm_kwargs["extra_context"] = ctx.block
+                used += ctx.memory_ids
+                digests_used = ctx.digest_ids
         ops: list[dict[str, Any]] = []
-        used: list[int] = []
         started = time.perf_counter()
         first_token_at: float | None = None
         parts: list[str] = []
@@ -98,7 +106,9 @@ class Assistant:
                     if ops:
                         meta["memory_ops"] = ops        # ids only: no memory text in chat history
                     if used:
-                        meta["memory_ids"] = used
+                        meta["memory_ids"] = used       # "Used N memories": exactly these
+                    if digests_used:
+                        meta["digest_ids"] = digests_used
                     reply = await self.db.add_message(conv["id"], "assistant", ev.text, meta)
                     await self.activity.record(
                         "ai", "replied",

@@ -1,6 +1,13 @@
 # Phase 4 technical architecture: persistent memory and session summaries
 
-Status: **design, revision 4. Revision 3 is approved as the design direction; revision 4 adds your final safety requirements for spoken confirmation. Nothing here is implemented.** Implementation starts only after the hardware validation results ([VALIDATION.md](VALIDATION.md)) and your go-ahead.
+Status: **revision 4, approved as the Phase 4 baseline. Nothing here is implemented.**
+
+**Implementation rules (agreed with the approval):**
+- Phase 3 functionality is preserved; no unnecessary refactoring or changes to working components.
+- Each milestone (section 10) is implemented separately, with its own tests and its own commit.
+- Confirmation safeguards are never weakened to make a test pass.
+- Memory stays local-first, transparent and fully under your control.
+- Any limitation of, or deviation from, this architecture is documented and raised with you before work proceeds past it. Implementation starts only after the hardware validation results ([VALIDATION.md](VALIDATION.md)) and your go-ahead.
 
 ## Decisions this design implements
 

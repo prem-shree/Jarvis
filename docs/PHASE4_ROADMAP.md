@@ -1,6 +1,6 @@
 # Phase 4 roadmap
 
-Status: **design agreed; nothing is implemented.** Implementation waits for the hardware validation results ([VALIDATION.md](VALIDATION.md)) and your go-ahead.
+Status: **architecture revision 4 approved as the baseline; nothing is implemented.** Implementation waits for the hardware validation results ([VALIDATION.md](VALIDATION.md)) and your go-ahead.
 
 Phase 4 in the original plan is **persistent memory**: JARVIS remembers your preferences, facts and ongoing projects across sessions, and you can see and control everything it remembers. I recommend running it in two tracks:
 

@@ -4,11 +4,12 @@ A personal AI assistant that runs locally, with a cinematic HUD interface, a Pyt
 
 ![JARVIS HUD](docs/screenshots/phase1-hud.png)
 
-**Status: Phases 1–3 of 8 are complete.** New here? Follow **[docs/SETUP_AND_TESTING.md](docs/SETUP_AND_TESTING.md)**: install, API key, GPU check, and a step-by-step test checklist. To validate on your own hardware (GPU speed-up, wake-word accuracy, false activations through speakers, latency, privacy, start with Windows), use **[docs/VALIDATION.md](docs/VALIDATION.md)**.
+**Status: Phases 1–4 of 8 are implemented** (Phase 4, persistent memory, is tested automatically and in Windows CI but not yet validated on real hardware). New here? Follow **[docs/SETUP_AND_TESTING.md](docs/SETUP_AND_TESTING.md)**: install, API key, GPU check, and a step-by-step test checklist. To validate on your own hardware (GPU speed-up, wake-word accuracy, false activations through speakers, latency, privacy, start with Windows, memory and spoken confirmation), use **[docs/VALIDATION.md](docs/VALIDATION.md)**.
 
 - **Phase 1:** streaming chat, saved sessions, interruption, activity log, and the HUD.
 - **Phase 2:** local voice. Silero VAD and faster-whisper handle speech recognition, and Piper speaks the replies. Listening is continuous, so there is no push-to-talk. You can interrupt JARVIS by talking over it. The HUD shows live transcription and is driven by real audio, and voice settings persist.
 - **Phase 3:** "Hey JARVIS" wake word, detected offline. While JARVIS waits for the phrase, audio is only scored locally and then discarded. Each detection is double-checked by speech recognition before anything happens. JARVIS can't wake itself, there's a follow-up window and a "Talk now" button, and sensitivity and phrase are configurable. Whisper uses an NVIDIA GPU automatically when one passes a self-test.
+- **Phase 4:** persistent memory, **off until you turn it on**. "Remember that …" saves at once (with Undo); things JARVIS notices are only suggestions until you keep them. Each request carries only the few memories relevant to it, and "Used N memories" under the reply shows which. Forgetting is always previewed and needs your confirmation, followed by a 10-second undo. A Memory panel lets you search, edit (with history), pin, mark sensitive, delete and export everything. Session summaries, made by a cheaper configurable model, keep long conversations' beginnings and let later sessions pick up where you left off. Credentials are never stored. Hardening: Whisper preloads at start-up, `small.en` is picked on a working GPU, speech starts at the first clause, and a Windows CI runs every test on each push.
 
 The design for every phase is in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
@@ -94,6 +95,9 @@ With a GPU, `small.en` is affordable and more accurate.
 | Voice diagnostics | **Voice → Test**: live wake-word score against its threshold, confirmed wakes and ignored near-misses (per hour), the highest score that didn't wake, a speaker self-trigger test, and the timing of the last spoken request (recognition, Claude's first words, first audio) |
 | New session | **+ New** or `Ctrl+Shift+N` |
 | Delete a session | Hover it and click **×**, then confirm |
+| **Memory** | The **Memory off/on** chip in the header, or `Ctrl+Shift+Y`. The first time, an explanation card offers **Turn memory on**. |
+| Remember / forget | *"Remember that I take my coffee black."* (saved, with Undo) · *"Forget everything about Priya."* (a card lists every match; nothing is deleted until you press **Forget N**, then Undo for 10 s) |
+| Spoken confirmation of deletions | Off by default. Voice → Settings → *Allow spoken confirmation of deletions*, after an explanation. It is **not** identity verification; the button always works and is the reliable way. |
 
 **HUD states:** *Standing by* · *Say "Hey JARVIS"* (amber: mic open, waiting for the wake word) · *Listening* (mic open, taking a request) · *Hearing you* (speech detected; mint glow) · *Processing / Analysing / Responding* · *Speaking*. The waveform and core react to the real microphone signal and to JARVIS's own voice.
 
@@ -105,6 +109,7 @@ With a GPU, `small.en` is affordable and more accurate.
 - The microphone is **off on every start** and only turns on when you click. The exception is the opt-in *Listen for the wake word as soon as JARVIS opens*, which is off by default and logged when used. While it's open you'll see a red **MIC LIVE** chip, a red mic button and a LIVE badge, plus the browser's own recording indicator. Every mic on/off event is recorded in the activity log.
 - **While waiting for the wake word**, audio is turned into features for the detector and dropped about 2 s later. Nothing is transcribed, stored or sent. Whisper runs only when the detector fires, to confirm the phrase. An unconfirmed detection is logged without any of the words heard.
 - Raw audio is held in memory only while an utterance is transcribed, then discarded. **Keep recordings** (off by default) saves each recognised utterance as a WAV file in `data/recordings/`. Turning it on or off is logged.
+- **Memory is off by default** and stored only in `data/jarvis.db`. While on, only the memories relevant to a request are sent with it, plus summary requests to the summary model. Turning it off stops retrieval, saving, suggestions and summaries, and deletes nothing. Memory text is passed to Claude as data, never as instructions, and Claude can never confirm a deletion: only your click (or, if you enable it, a spoken answer under strict rules) can. Passwords, keys and card numbers are refused on every write and redacted from summaries.
 
 ## Configuration (`.env`)
 
@@ -124,8 +129,12 @@ With a GPU, `small.en` is affordable and more accurate.
 | `JARVIS_STT_DEVICE` / `JARVIS_STT_COMPUTE_TYPE` | `auto` / `auto` | `auto`: the GPU (float16) if it passes a self-test, else the CPU (int8). Force with `cuda` or `cpu`. |
 | `JARVIS_STT_LANGUAGE` | `en` | Leave empty for auto-detection with multilingual models |
 | `JARVIS_TTS_DEFAULT_VOICE` | `en_GB-alan-medium` | Used until you pick another in the UI |
+| `JARVIS_STT_PRELOAD` | `true` | Load Whisper in the background at start-up (reads model files only; the mic stays off) |
+| `JARVIS_STT_GPU_MODEL` | `small.en` | Used instead of `JARVIS_STT_MODEL` on a GPU that passes the self-test, if downloaded. Empty turns it off. |
+| `JARVIS_SUMMARY_MODEL` | `claude-haiku-5-5` | Model for session summaries (only while memory is on) |
+| `JARVIS_SUMMARY_EFFORT` | `low` | Effort for summary requests |
 
-Voice preferences (activation, wake phrase, sensitivity, follow-up, mic, voice, speed, volume, pause length, speaking options and retention) are set in the UI. They are stored in SQLite and survive restarts.
+Voice preferences (activation, wake phrase, sensitivity, follow-up, mic, voice, speed, volume, pause length, speaking options and retention) and memory preferences are set in the UI. They are stored in SQLite and survive restarts.
 
 ## Troubleshooting voice
 
@@ -145,16 +154,20 @@ Voice preferences (activation, wake phrase, sensitivity, follow-up, mic, voice, 
 
 ```bash
 python scripts/doctor.py [--live]                      # readiness check on this machine
-cd backend && ../.venv/bin/python -m pytest -q        # 100+ tests: Phases 1-3 (real models when downloaded)
+python scripts/doctor.py --live-memory                 # remember/recall/confirmed forget with Claude, throwaway database
+python scripts/doctor.py --live-summaries              # summary-accuracy set against JARVIS_SUMMARY_MODEL
+cd backend && ../.venv/bin/python -m pytest -q        # 430+ tests: Phases 1-4 (real models when downloaded)
 cd frontend && npm run typecheck
 node e2e/voice.e2e.cjs                                 # real browser, real speech models (see below)
+node e2e/memory.e2e.cjs                                # memory UI, forget cards, spoken confirmation
 ```
 
 - **Backend suite.** It uses a scripted stand-in for Claude, so it needs no API key. Voice tests run in two layers:
   - fast fakes, covering segmentation, barge-in, failures, reconnection, settings and retention;
   - the **real** Silero, Whisper and Piper models: real speech in, transcript, chat, then synthesised audio out over the WebSocket. These skip automatically if the models aren't downloaded.
 - Wake-word tests check the detector against the reference openWakeWord implementation's numbers, real "Hey JARVIS" speech, near-misses ("Hey Travis") that must never reach Claude, the self-trigger guard, the follow-up window and re-arming. The GPU tests cover device selection and a crashing CUDA self-test.
-- **Browser E2E** (`e2e/voice.e2e.cjs`, 11 scenarios). It launches Chromium with a fake capture device that plays Piper-rendered speech into `getUserMedia`, so the whole chain runs for real: AudioWorklet capture, VAD, Whisper, chat, Piper and Web Audio playback, including barge-in. It also covers permission and device failures, settings persistence across reloads, and backend restart and recovery. It needs the [`playwright`](https://playwright.dev) package with Chromium (`npm i -g playwright && npx playwright install chromium`), and the UI built first.
+- **Memory tests** cover the Gatekeeper (your words decide; Claude can't approve deletions), confirmed forget and undo, the credential filter, relevance-only retrieval, summaries, and spoken confirmation, including real-model fixtures for a second speaker, TV audio and self-echo. `e2e/memory.e2e.cjs` (14 scenarios) drives the memory UI and spoken confirmation end to end in a real browser.
+- **Browser E2E** (`e2e/voice.e2e.cjs`, 13 scenarios). It launches Chromium with a fake capture device that plays Piper-rendered speech into `getUserMedia`, so the whole chain runs for real: AudioWorklet capture, VAD, Whisper, chat, Piper and Web Audio playback, including barge-in. It also covers permission and device failures, settings persistence across reloads, and backend restart and recovery. It needs the [`playwright`](https://playwright.dev) package with Chromium (`npm i -g playwright && npx playwright install chromium`), and the UI built first.
 
 ## Project layout
 
@@ -181,6 +194,11 @@ backend/
     core/events.py       pub/sub to the UI
     core/activity.py     activity log
     storage/db.py        SQLite
+    memory/              Phase 4: store + revisions (store.py), Gatekeeper (gate.py), intent rules (intent.py),
+                         retrieval (context.py), forget requests (forget.py), credential filter (secrets.py),
+                         spoken-confirmation safeguards (voice_confirm.py), summaries (summariser.py)
+    api/memory.py        memory REST API
+    api/answers.py       answers to a forget card (typed or spoken), by fixed rules
   tests/
 frontend/
   public/mic-processor.js          AudioWorklet: mic → 16 kHz int16 frames
@@ -189,12 +207,12 @@ frontend/
   src/hooks/useVoice.ts            mic state machine, transcripts, playback, settings
   src/hooks/useJarvisSocket.ts     reconnecting WebSocket (JSON + binary) + latency
   src/components/                  ArcCore, Waveform, ChatPanel, VoicePanel, VoiceSettings, …
-e2e/                               browser voice E2E (server with scripted LLM + Playwright)
+e2e/                               browser E2E: voice and memory (server with scripted LLM + Playwright)
 models/                            downloaded speech models (git-ignored)
 docs/ARCHITECTURE.md
 docs/SETUP_AND_TESTING.md          install + GPU + test checklist for a real machine
 docs/VALIDATION.md                 hardware validation with pass marks + results template
-docs/PHASE4_ROADMAP.md             Phase 4 plan and decisions (memory + hardening); not started
+docs/PHASE4_ROADMAP.md             Phase 4 plan, progress, implementation notes and known limitations
 docs/PHASE4_ARCHITECTURE.md        Phase 4 technical design: schema, retrieval, privacy, summaries
 scripts/                           setup / run (-Open) / autostart (Windows) / dev / download_models / doctor
 ```

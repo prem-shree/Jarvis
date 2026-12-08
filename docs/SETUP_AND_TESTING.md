@@ -7,7 +7,7 @@ This guide takes a fresh Windows laptop (written with an Alienware / NVIDIA mach
 - downloading the models
 - using the GPU
 - starting it and turning on the microphone
-- a full test checklist, including real conversations with Claude.
+- a full test checklist, including real conversations with Claude and persistent memory (Phase 4).
 
 macOS and Linux differences are noted where they matter.
 
@@ -96,6 +96,15 @@ Expected near the end: `[ OK ] Claude replied (...)` with a one-sentence reply a
 | `The API rejected the request: … credit balance …` | Add credit in the console (Plans & Billing). |
 | `doesn't have permission to use the configured model` | The key's workspace can't use the model. Check `JARVIS_MODEL`. |
 | `I can't reach the AI service` | Network, VPN or proxy problem. |
+
+**Memory (Phase 4) is off until you turn it on** in the Memory panel, and needs no extra setup. Session summaries use a cheaper model, `JARVIS_SUMMARY_MODEL` (default `claude-haiku-5-5`, effort `JARVIS_SUMMARY_EFFORT=low`). Two optional live checks use your key:
+
+```powershell
+.\.venv\Scripts\python scripts\doctor.py --live-memory      # remember -> recall -> confirmed forget, on a temporary database (about a cent)
+.\.venv\Scripts\python scripts\doctor.py --live-summaries   # 20 synthetic conversations through the summary model (a few cents)
+```
+
+Neither reads or changes your own memories or conversations.
 
 ## 4. Models (downloaded once, then fully offline)
 
@@ -272,17 +281,33 @@ Work through these in order. Each step says what you should see. Watch the **Act
 2. Unplug your USB or headset mic while listening.
    - **Expect:** a clear "microphone was disconnected" message, and the mic turns off.
 
+### H. Memory (Phase 4)
+
+1. Look at the header: **Memory off**.
+   - Type *"Remember that I take my coffee black."* **Expect:** a normal reply and a chat-only note that memory is off. Nothing is saved.
+2. Click **Memory off** (or `Ctrl+Shift+Y`). **Expect:** an explanation card. Press **Turn memory on**.
+3. *"Remember that I take my coffee black."* **Expect:** *Saved to memory* with **Edit** and **Undo**.
+4. *"How do I take my coffee?"* **Expect:** the answer uses it, and **Used 1 memory** appears under the reply. *"What's 17 times 23?"* shows no such line.
+5. *"I love sailing at the weekend."* **Expect:** at most a *Remember this?* suggestion with Keep / Edit / Discard; it is not saved until you choose.
+6. *"Forget how I take my coffee."* **Expect:** a card listing the memory. **Cancel** keeps it; **Forget 1** deletes it, with **Undo** for 10 s.
+7. *"Remember my password is hunter2."* **Expect:** refused, nothing stored.
+8. Start a new session (**+ New**). **Expect:** the previous one appears under Memory → **Summaries** within a minute.
+9. Turn memory off in the panel. **Expect:** nothing is deleted, and the panel still shows, edits, exports and deletes.
+
+Spoken confirmation of deletions stays **off** unless you enable it in Voice settings; see [VALIDATION.md](VALIDATION.md) step 7f before doing so.
+
 ### Full hardware validation
 
-To validate the GPU, wake-word accuracy, false activations through speakers, latency, privacy and auto-start on this laptop, see **[VALIDATION.md](VALIDATION.md)**. It uses the **Voice → Test** panel (live wake-word score, counts and timings) and gives a pass mark for each step.
+To validate the GPU, wake-word accuracy, false activations through speakers, latency, privacy, auto-start, memory and spoken confirmation on this laptop, see **[VALIDATION.md](VALIDATION.md)**. It uses the **Voice → Test** panel (live wake-word score, counts and timings) and gives a pass mark for each step.
 
 ### G. Automated tests (optional, for development)
 
 ```powershell
-cd backend; ..\.venv\Scripts\python -m pytest -q; cd ..            # 110+ tests, no API key needed
+cd backend; ..\.venv\Scripts\python -m pytest -q; cd ..            # 430+ tests, no API key needed
 cd frontend; npm run typecheck; cd ..
 npm i -g playwright; npx playwright install chromium
 node e2e\voice.e2e.cjs                                              # 13 real-browser voice scenarios
+node e2e\memory.e2e.cjs                                             # 14 memory scenarios (UI, forget cards, spoken confirmation)
 ```
 
 ## 9. Troubleshooting

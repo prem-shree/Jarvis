@@ -1,6 +1,6 @@
 # Phase 4 roadmap
 
-Status: **architecture revision 4 approved; implementation in progress** (see the progress tables below). Automated tests and Windows CI are not hardware validation: the Alienware checks are listed in [VALIDATION.md](VALIDATION.md).
+Status: **implemented: 4A items A2, A3, A4 and A6, and 4B milestones 1–6.** Every milestone passes its automated tests and the Windows CI. **None of it has been validated on your Alienware yet**: that is [VALIDATION.md](VALIDATION.md) (steps 0–6 for Phases 1–3 and the 4A items, step 7 for memory). Automated tests and Windows CI are not hardware validation: the Alienware checks are listed in [VALIDATION.md](VALIDATION.md).
 
 Phase 4 in the original plan is **persistent memory**: JARVIS remembers your preferences, facts and ongoing projects across sessions, and you can see and control everything it remembers. I recommend running it in two tracks:
 
@@ -44,7 +44,7 @@ The full technical design (revision 4; revision 3 approved as the direction, plu
 ### What you'd get
 
 - **Off until you switch it on.** After the upgrade, memory is OFF. A one-time explanation shows how it works, and only *Turn memory on* enables it. Nothing is activated or summarised behind your back.
-- **"Remember that I take my coffee black."** Saved immediately, no second confirmation. The chat shows *Saved · Edit · Undo*.
+- **"Remember that I take my coffee black."** Saved immediately, no second confirmation. The chat shows *Saved to memory · Edit · Undo*.
 - **Inferred suggestions** ("your sister Priya lives in Leeds") wait as **pending proposals**. They appear in the chat and the Memory panel only, are never spoken, and can be reviewed later.
 - **The on-screen button is the primary way to confirm a deletion.** JARVIS speaks only a count ("3 memories about Priya"), never the memories themselves. The full list stays on screen, and Confirm and Cancel are always available. Claude itself can never confirm a deletion.
 - **Optional spoken confirmation, off by default.** You enable it in Voice settings, after an explanation that says plainly it is **not identity verification**. When enabled:
@@ -71,7 +71,7 @@ Progress (each milestone is a separate commit with its own tests):
 | 3. Retrieval and "Used N memories" | **Done** |
 | 4. UI | **Done** (automated tests and browser E2E; not yet checked on your hardware) |
 | 5. Session summaries | **Done** (automated tests; the live accuracy run needs your API key) |
-| 6. Docs and validation | Not started |
+| 6. Docs and validation | **Done** (docs; the hardware checks in VALIDATION.md step 7 are yours to run) |
 
 
 1. Store, schema and migration (memory off), revisions, credential filter, REST API with confirmed forget and undo.
@@ -128,6 +128,23 @@ Notes on milestone 5:
 - **Backfill estimate:** token counts from the stored text (about 4 characters per token, plus the prompt). A dollar figure is shown for the current Haiku, Sonnet and Opus; for other models, tokens only. Nothing is sent until you press *Summarise N sessions*.
 - **Accuracy set:** 20 synthetic conversations (`backend/jarvis/memory/summary_eval.py`), run with `python scripts/doctor.py --live-summaries`. The checker and the runner are tested here with a scripted model. **The live run against Haiku 5.5 has not been done**: this environment has no API key.
 
+Notes on milestone 6:
+
+- **Design review against the approved architecture.** Re-reading sections 7–9 against the code found four items that milestones 4 and 5 had left out. They were added rather than documented away:
+  - **Edit** on the chat's *Saved to memory* line (section 4.2's table: *Saved to memory · Edit · Undo*). Edits go through the panel's API, so they are recorded as revisions and can be undone.
+  - **Edit** on a suggestion in the chat (sections 7.3 and 8.2: Keep, Edit, Discard). Saving an edit keeps the suggestion with your wording; as with Keep, your click is the approval.
+  - **Origin and sensitive filters** in the Memory panel (section 7.3).
+  - **`doctor --live-memory`** (section 9, "Live (opt-in)"): remember, recall in a new session and a confirmed forget, through the real app and Claude, on a throwaway database. The confirmation is the Confirm button's own REST call.
+- **New docs:** VALIDATION.md step 7 (memory and spoken confirmation on your hardware, with a results template), a memory checklist in SETUP_AND_TESTING.md, the memory module map and security rows in ARCHITECTURE.md, and the README.
+
+### Known limitations and open risks
+
+- **Spoken confirmation: a similar voice can get through.** If you say "No" while someone with a similar voice says "Yes", the loudness and pitch checks can pass it, and in about 1 of 10 real-model test runs it was accepted (milestone 4 notes). This is why the setting is off by default and the explanation says it is not identity verification. **Decision for you:** keep it as an opt-in with this risk documented (current state), or remove spoken confirmation for deletions altogether. I haven't changed the approved design either way.
+- **Some clean spoken "yes" answers are refused** at the approved confidence thresholds. The result is always "please use the button", never a deletion. VALIDATION.md 7f.2 measures the rate with your voice.
+- **Live summary accuracy not measured.** `doctor --live-summaries` and `doctor --live-memory` need your API key; this environment has none.
+- **Browser tests simulate a hidden card** (`visibilityState`); minimising a real window is VALIDATION.md 7f.6.
+- **Synthetic voices only.** Every real-model voice test uses Piper voices, not your voice, room or microphone.
+
 Measured with the real models (synthetic Piper voices, not your voice or room; `tests/test_voice_confirm_real.py`): "Yes, delete them" from the requesting voice was accepted. Every second-person, TV and echo fixture was rejected: by pitch mismatch, loudness mismatch, low recognition confidence, or because the first utterance was a different request. In "you say no while another person says yes", Whisper heard only "Yes."; only the coarse pitch check stopped it. A second person with a similar voice could get through in that case. This is the residual risk section 4.5d describes, and why the setting is off by default. With the approved confidence thresholds, some clean answers are also rejected (for one synthetic voice a plain "Yes." scored below −0.4): the result is "please use the button", never a deletion.
 
 Size: about the same as Phase 3. Each milestone is its own commit, with all existing tests kept green.
@@ -155,9 +172,9 @@ No design questions remain open. Revision 3 is approved as the design direction;
 
 ## Next steps
 
-1. You run [VALIDATION.md](VALIDATION.md) on the Alienware and send the results.
-2. Together we finalise the 4A hardening priorities from those results.
-3. Then implementation proceeds milestone by milestone, starting with milestone 1, each reviewed before the next. Until then the Phase 3 code stays unchanged.
+1. You run [VALIDATION.md](VALIDATION.md) on the Alienware, including step 7, and send the results template plus `doctor.txt`, `memory.txt` and `summaries.txt`.
+2. You decide on spoken confirmation (see *Known limitations*): keep it as an off-by-default opt-in, or remove it.
+3. From your results: whether to do the deferred 4A items (A1, A5, A7), whether `small.en` and the summary model are the right defaults, and any fixes. Then Phase 5.
 
 ---
 

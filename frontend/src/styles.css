@@ -436,3 +436,5 @@ button { font: inherit; color: inherit; }
 .mem-backfill .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .mem-backfill input[type="number"] { width: 4.5em; }
 .mem-backfill__est ul { margin: 4px 0 8px 1.2em; font-size: 0.9em; opacity: 0.85; }
+.mem-note__edit { display: inline-flex; gap: 6px; align-items: center; flex: 1; }
+.mem-note__edit input { flex: 1; min-width: 12em; }

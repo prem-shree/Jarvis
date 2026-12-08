@@ -1,8 +1,8 @@
-# Validating JARVIS on your laptop (before Phase 4)
+# Validating JARVIS on your laptop
 
-This is the checklist for confirming Phases 1–3 on real hardware: the GPU, your voice, your room, your speakers, Claude, privacy and start-up. Each step has a **pass mark**. Fill in the [results template](#results-template) at the end as you go. If anything fails, send it back along with `doctor.txt` (step 0).
+This is the checklist for confirming JARVIS on real hardware: the GPU, your voice, your room, your speakers, Claude, privacy and start-up (steps 0–6, Phases 1–3), and Phase 4 memory and spoken confirmation (step 7). Each step has a **pass mark**. Fill in the [results template](#results-template) at the end as you go. If anything fails, send it back along with `doctor.txt` (step 0).
 
-Allow about 90 minutes in total. Step 3a runs for an hour in the background.
+Allow about 90 minutes for steps 0–6 and 45 more for step 7. Step 3a runs for an hour in the background.
 
 Install first with [SETUP_AND_TESTING.md](SETUP_AND_TESTING.md).
 
@@ -184,6 +184,64 @@ Run each part with a full restart (Start → Power → Restart), not sleep.
    - `scripts\autostart.ps1 -Disable`, untick the opt-in, then restart.
    - **Pass:** nothing starts.
 
+## 7. Memory and spoken confirmation (Phase 4)
+
+Everything below was built and tested automatically (pytest, browser E2E, Windows CI), but **none of it has been checked on your laptop yet**. The automated voice tests use synthetic Piper voices, not your voice, your room or your microphone. Allow about 45 minutes. Do 7a–7e before turning on spoken confirmation (7f).
+
+### 7a. Off by default
+
+First, the automatic round trip: `.\.venv\Scripts\python scripts\doctor.py --live-memory > memory.txt`. It runs *remember → recall in a new session → forget, previewed and then confirmed* through the real app and Claude, on a **temporary** database (your memories and conversations are not read or changed). **Pass:** four `[ OK ]` lines (Remember, Recall, Forget preview, Forget after confirming). Cost: about a cent.
+
+Then by hand:
+
+1. Start JARVIS after the upgrade. **Pass:** the header shows **Memory off**.
+2. Type *"Remember that I take my coffee black."* **Pass:** JARVIS answers normally, and a note under the reply (in the chat only, never spoken) says memory is off. The Memory panel (**Memory off** chip, or `Ctrl+Shift+Y`) is empty.
+3. Open the Memory panel. **Pass:** the one-time explanation is shown; only **Turn memory on** enables memory.
+
+### 7b. Saving, suggestions and "Used N memories"
+
+1. Turn memory on, then say or type *"Remember that I take my coffee black."* **Pass:** a *Saved to memory* note with **Edit** and **Undo** in the chat, and the memory appears under **Memories**.
+2. Mention something JARVIS could infer (*"My sister Priya lives in Leeds, I'm visiting her in March."*). **Pass:** at most a *Remember this?* suggestion in the chat and under **Pending**. Nothing is spoken, nothing is saved until you press **Keep**.
+3. Ask *"How do I take my coffee?"*. **Pass:** the answer uses the memory and **Used 1 memory** under the reply names it.
+4. Ask something unrelated (*"What's 17 times 23?"*). **Pass:** no "Used N memories" line: nothing personal was sent.
+5. Try *"Remember my bank password is hunter2"*. **Pass:** refused; nothing appears in the panel.
+
+### 7c. Forgetting, with the button
+
+1. Add three memories about Priya, then type *"Forget everything about Priya."*
+   **Pass:** a card lists every affected memory (and any summary that would be rewritten). Nothing is deleted yet.
+2. Press **Cancel**. **Pass:** all three memories are still there.
+3. Repeat and press **Forget 3**. **Pass:** they disappear, and **Undo** (10 s) brings them back. The activity log shows the request, the confirmation and the undo, without the memories' text.
+4. Ask by voice (*"Hey JARVIS, forget everything about Priya."*). **Pass:** JARVIS speaks only the count ("3 memories about Priya"), never the memories themselves.
+
+### 7d. Turning memory off
+
+1. Turn memory off in the Memory panel. **Pass:** nothing is deleted; the panel still lets you view, edit, delete and export. *"How do I take my coffee?"* gets no memory (no "Used N memories").
+2. **Export** downloads a JSON file with your memories. Open it and check it contains no API key or password.
+3. Turn memory back on.
+
+### 7e. Session summaries (uses your API key)
+
+1. Run `.\.venv\Scripts\python scripts\doctor.py --live-summaries > summaries.txt`. It sends 20 **synthetic** conversations (nothing of yours) to the summary model (`JARVIS_SUMMARY_MODEL`, default Claude Haiku 5.5) and checks each digest for missing facts and invented names or numbers. Cost: a few US cents.
+   **Pass:** at least 18 of 20. To compare models, run it again with `$env:JARVIS_SUMMARY_MODEL="claude-sonnet-5-5"` in the same PowerShell window.
+2. Have a short conversation, then press **+ New**. **Pass:** within a minute its summary appears under **Summaries**, and the activity log shows `summary updated` with the model and token count.
+3. In the new session ask *"Where did we leave off?"*. **Pass:** the answer draws on that summary.
+4. **Summaries → Estimate** for your last 5 sessions. **Pass:** an estimate (tokens and dollars) appears and nothing is sent until you press **Summarise N sessions**.
+
+### 7f. Spoken confirmation (optional; off by default)
+
+Spoken confirmation is **not identity verification**. It uses coarse loudness and pitch checks that a similar voice can pass (see the roadmap's milestone 4 notes). Only enable it if you accept that.
+
+1. Voice → Settings → tick *Allow spoken confirmation of deletions*. **Pass:** an explanation appears first; the setting is enabled only from that dialog.
+2. **Your own answers.** Do 10 voice deletions of a throwaway memory, answering *"Yes, delete them."* at normal volume, mic as you normally use it.
+   **Record:** how many were accepted by voice and how many said *please use the button*. **Pass:** zero deletions without a "yes" from you. A low acceptance rate isn't a safety failure, but tell me the number.
+3. **Cancel words.** Answer *"No"*, *"Don't"*, *"Yes… actually cancel"*. **Pass:** never deleted.
+4. **Another person.** Have someone else answer *"Yes"* to a card you opened by voice. **Pass:** not deleted (the button is required). Then you say *"No"* while they say *"Yes"* at the same time. **Record** what happens. This is the known residual risk: if it deletes, tell me, and leave spoken confirmation off.
+5. **TV or speakers.** Play speech (a news clip) and let it say "yes" while a card is open. **Pass:** not deleted.
+6. **Card not on screen.** Open a card by voice, then minimise the JARVIS window (or cover the card with another window) and answer *"Yes"*. **Pass:** not deleted. The browser tests simulate this; only a real window can confirm it.
+7. **Closing the card.** Open a card, answer *"Yes"* and press **Cancel** immediately. **Pass:** not deleted.
+8. **Timing.** Note how long JARVIS takes between your "yes" and the result. **Record** the time (on the GPU, a second decode of the answer adds a little).
+
 ---
 
 ## Results template
@@ -211,5 +269,19 @@ Mic used:                            (built-in array / headset model)
 5  Privacy: external connections     none while armed: yes / no
    Recordings folder                 absent/empty: yes / no
 6  Start-up A / B / C / D            _ / _ / _ / _
+7  doctor --live-memory              4 OK: yes / no   (attach memory.txt)
+7a Memory off by default             pass / fail
+7b Save / suggest / Used N / unrelated / password   _ / _ / _ / _ / _
+7c Forget: cancel / confirm+undo / spoken count only  _ / _ / _
+7d Memory off: kept, not used / export clean  _ / _
+7e --live-summaries                  ___ / 20 with ______ (and ___ / 20 with ______)
+   New-session summary / "where did we leave off" / estimate only  _ / _ / _
+7f Spoken confirmation enabled only via dialog  yes / no
+   Own "yes" accepted by voice       ___ / 10   (rest: "use the button")
+   Cancel words never delete         yes / no
+   Other person "yes" alone          deleted: yes / no
+   You "no" + other "yes" together   deleted: yes / no   (residual risk)
+   TV "yes" / hidden card / closed card   deleted: _ / _ / _
+   "Yes" to result time              ____ s
 Anything odd:
 ```

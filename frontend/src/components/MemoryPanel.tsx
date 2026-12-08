@@ -272,6 +272,8 @@ export function MemoryPanel({ memory, onClose }: { memory: MemoryApi; onClose: (
   const [tab, setTab] = useState<Tab>("memories");
   const [q, setQ] = useState("");
   const [kind, setKind] = useState<MemoryKind | "">("");
+  const [origin, setOrigin] = useState<MemoryItem["origin"] | "">("");
+  const [sens, setSens] = useState<"" | "yes" | "no">("");
   const [items, setItems] = useState<MemoryItem[]>([]);
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -287,11 +289,14 @@ export function MemoryPanel({ memory, onClose }: { memory: MemoryApi; onClose: (
   useEffect(() => {
     if (tab === "summaries") return;
     const t = window.setTimeout(() => {
-      memoryApi.list({ q: q || undefined, kind: kind || undefined, status: tab === "pending" ? "pending" : "active", limit: 500 })
-        .then((l) => setItems(l.items)).catch(() => setItems([]));
+      memoryApi.list({
+        q: q || undefined, kind: kind || undefined, origin: origin || undefined,
+        sensitive: sens === "" ? undefined : sens === "yes",
+        status: tab === "pending" ? "pending" : "active", limit: 500,
+      }).then((l) => setItems(l.items)).catch(() => setItems([]));
     }, 150);
     return () => window.clearTimeout(t);
-  }, [tab, q, kind, memory.version]);
+  }, [tab, q, kind, origin, sens, memory.version]);
 
   return (
     <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
@@ -326,6 +331,17 @@ export function MemoryPanel({ memory, onClose }: { memory: MemoryApi; onClose: (
                 <select aria-label="Filter by kind" value={kind} onChange={(e) => setKind(e.target.value as MemoryKind | "")}>
                   <option value="">All kinds</option>
                   {KINDS.map((k) => <option key={k}>{k}</option>)}
+                </select>
+                <select aria-label="Filter by origin" value={origin} onChange={(e) => setOrigin(e.target.value as MemoryItem["origin"] | "")}>
+                  <option value="">Any origin</option>
+                  <option value="explicit">You asked</option>
+                  <option value="inferred">Suggested</option>
+                  <option value="manual">Added here</option>
+                </select>
+                <select aria-label="Filter by sensitive" value={sens} onChange={(e) => setSens(e.target.value as "" | "yes" | "no")}>
+                  <option value="">Sensitive or not</option>
+                  <option value="yes">Sensitive only</option>
+                  <option value="no">Not sensitive</option>
                 </select>
                 {tab === "memories" && selected.size > 0 && (
                   <button className="btn btn--danger" onClick={async () => { await memory.requestForget({ ids: [...selected] }); setSelected(new Set()); }}>

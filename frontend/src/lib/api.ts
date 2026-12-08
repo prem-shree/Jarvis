@@ -42,7 +42,7 @@ export interface MemoryList {
 }
 
 export const memoryApi = {
-  list: (params: { q?: string; status?: "active" | "pending"; kind?: MemoryKind; limit?: number } = {}) => {
+  list: (params: { q?: string; status?: "active" | "pending"; kind?: MemoryKind; origin?: MemoryItem["origin"]; sensitive?: boolean; limit?: number } = {}) => {
     const qs = new URLSearchParams();
     Object.entries(params).forEach(([k, v]) => v !== undefined && v !== "" && qs.set(k, String(v)));
     return request<MemoryList>(`/api/memory?${qs}`);

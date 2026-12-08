@@ -143,7 +143,7 @@ function assert(cond, msg) {
     await browser.close();
   });
 
-  await scenario("typed 'remember' saves with Undo; a later reply shows Used 1 memory", async () => {
+  await scenario("typed 'remember' saves with Edit and Undo; a later reply shows Used 1 memory", async () => {
     const { browser, page, errors } = await launch();
     await typeChat(page, "Remember that I take my coffee black");
     await page.waitForSelector(".mem-note--saved >> text=coffee black");
@@ -155,8 +155,14 @@ function assert(cond, msg) {
     assert(/Used 1 memory/.test(await used.textContent()), "Used N memories missing");
     await used.click();
     await page.waitForSelector(".used-mem li >> text=coffee black");
+    // Edit from the chat note (design: "Saved to memory: … · Edit · Undo").
+    await page.click(".mem-note--saved button >> text=Edit");
+    await page.fill(".mem-note--saved input[aria-label='Edit memory']", "I take my coffee black, no sugar");
+    await page.click(".mem-note--saved button >> text=Save");
+    await page.waitForSelector(".mem-note--saved >> text=no sugar");
+    await waitFor(async () => (await memories("active")).some((m) => m.content === "I take my coffee black, no sugar"), 5000, "edit");
     // Undo the save: gone.
-    await page.click(".mem-note--saved >> text=Undo");
+    await page.click(".mem-note--saved button >> text=Undo");
     await waitFor(async () => !(await memories("active")).some((m) => m.content.includes("coffee black")), 5000, "undo");
     await page.screenshot({ path: path.join(SHOTS, "memory-chat.png") });
     assert(!errors.length, errors.join("\n"));
@@ -168,12 +174,31 @@ function assert(cond, msg) {
     await typeChat(page, "I love sailing at the weekend");
     await page.waitForSelector(".mem-note--proposed >> text=Loves sailing");
     assert((await memories("pending")).length === 1 && !(await memories("active")).some((m) => m.content.includes("sailing")), "should be pending only");
-    await page.click(".mem-note--proposed >> text=Keep");
+    await page.click(".mem-note--proposed button >> text=Keep");
     await waitFor(async () => (await memories("active")).some((m) => m.content === "Loves sailing."), 5000, "kept");
     await browser.close();
   });
 
-  await scenario("panel: add, search, edit, history, pin, export", async () => {
+  await scenario("a suggestion can be edited in the chat, then kept with your wording", async () => {
+    await wipe();
+    const { browser, page, errors } = await launch();
+    await typeChat(page, "I love sailing at the weekend");
+    await page.waitForSelector(".mem-note--proposed >> text=Loves sailing");
+    await page.click(".mem-note--proposed button >> text=Edit");
+    await page.fill(".mem-note--proposed input[aria-label='Edit suggestion']", "Sails most weekends.");
+    await page.click(".mem-note--proposed button >> text=Cancel");
+    assert((await memories("pending")).length === 1, "cancel must leave it pending");
+    await page.click(".mem-note--proposed button >> text=Edit");
+    await page.fill(".mem-note--proposed input[aria-label='Edit suggestion']", "Sails most weekends.");
+    await page.click(".mem-note--proposed button >> text=Keep");
+    await waitFor(async () => (await memories("active")).some((m) => m.content === "Sails most weekends."), 5000, "kept edited");
+    assert((await memories("pending")).length === 0, "still pending");
+    await page.waitForSelector(".mem-note--proposed .tag >> text=kept");
+    assert(!errors.length, errors.join("\n"));
+    await browser.close();
+  });
+
+  await scenario("panel: add, search, filters, edit, history, pin, export", async () => {
     await wipe();
     const { browser, page, errors } = await launch();
     await page.keyboard.press("Control+Shift+Y");
@@ -189,6 +214,19 @@ function assert(cond, msg) {
     await page.waitForSelector(".mem-row__text >> text=Prefers metric units, always.");
     await page.click(".mem-row >> text=History");
     await page.waitForSelector(".mem-history >> text=Prefers metric units.");
+    // Filters: origin and sensitive.
+    await addMemory("Allergic to penicillin.", "health", { sensitive: true });
+    await page.fill('input[aria-label="Search memories"]', "");
+    await page.selectOption('select[aria-label="Filter by sensitive"]', "yes");
+    await waitFor(async () => (await page.$$(".mem-row")).length === 1, 5000, "sensitive filter");
+    await page.selectOption('select[aria-label="Filter by sensitive"]', "");
+    await page.selectOption('select[aria-label="Filter by origin"]', "explicit");
+    await waitFor(async () => (await page.$$(".mem-row")).length === 0, 5000, "origin filter");
+    await page.selectOption('select[aria-label="Filter by origin"]', "manual");
+    await waitFor(async () => (await page.$$(".mem-row")).length === 3, 5000, "origin filter manual");
+    await page.selectOption('select[aria-label="Filter by origin"]', "");
+    await page.fill('input[aria-label="Search memories"]', "metric");
+    await waitFor(async () => (await page.$$(".mem-row")).length === 1, 5000, "search again");
     await page.click(".mem-row >> text=Pin");
     await waitFor(async () => (await memories("active")).some((m) => m.pinned), 5000, "pinned");
     const [download] = await Promise.all([page.waitForEvent("download"), page.click(".memory-panel__foot >> text=Export")]);

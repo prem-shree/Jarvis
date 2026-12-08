@@ -4,6 +4,7 @@
     python scripts/doctor.py --live     # also send one tiny real request to Claude
     python scripts/doctor.py --quick    # skip the speech round-trip and GPU benchmark
     python scripts/doctor.py --live-summaries   # the summary-accuracy set against JARVIS_SUMMARY_MODEL
+    python scripts/doctor.py --live-memory      # remember -> recall -> confirmed forget, on a throwaway database
 
 Checks Python and packages, .env / API key (never printed), the UI build,
 speech + wake-word models, a real Piper -> Whisper round trip, wake-word
@@ -345,11 +346,31 @@ def check_live_summaries(s) -> None:
     report(status, f"{report_['passed']} of {report_['total']} summaries kept every fact and added nothing", detail)
 
 
+def check_live_memory(s) -> None:
+    section("Memory (live round trip, throwaway database)")
+    if not s.anthropic_api_key:
+        report("fail", "Memory live test skipped", "no ANTHROPIC_API_KEY")
+        return
+    from jarvis.brain.llm import LLMUnavailable
+    from jarvis.memory.live_check import run
+
+    try:
+        lines = run(s)
+    except LLMUnavailable as exc:
+        report("fail", "Memory round trip failed", str(exc))
+        return
+    for status, label, detail in lines:
+        report(status, label, detail)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--live", action="store_true", help="send one small real request to Claude (costs a fraction of a cent)")
     ap.add_argument("--live-summaries", action="store_true",
                     help="run the ~20-conversation summary-accuracy set against JARVIS_SUMMARY_MODEL (a few cents)")
+    ap.add_argument("--live-memory", action="store_true",
+                    help="remember, recall and a confirmed forget through the real app and Claude, on a "
+                         "temporary database (your memories are not touched; about a cent)")
     ap.add_argument("--quick", action="store_true", help="skip the speech round trip and GPU benchmark")
     args = ap.parse_args()
     import logging
@@ -368,9 +389,11 @@ def main() -> int:
     check_privacy(s)
     if args.live_summaries:
         check_live_summaries(s)
+    if args.live_memory:
+        check_live_memory(s)
     if args.live:
         check_live(s)
-    elif not args.live_summaries:
+    elif not (args.live_summaries or args.live_memory):
         print("\n(Claude was not contacted. Add --live to send one small test request.)")
     fails = [w for st, w in results if st == "fail"]
     warns = [w for st, w in results if st == "warn"]

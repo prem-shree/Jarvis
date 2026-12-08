@@ -246,10 +246,12 @@ export function useMemory(send: (p: Record<string, unknown>) => boolean) {
     }
   }, []);
 
-  const keepProposal = useCallback(async (noteId: string, memory: MemoryItem) => {
+  /** Keep a suggestion, optionally with your own wording (your click is the approval). */
+  const keepProposal = useCallback(async (noteId: string, memory: MemoryItem, content?: string) => {
     try {
-      await memoryApi.edit(memory.id, { status: "active" });
-      setNotes((ns) => ns.map((n) => (n.id === noteId && n.kind === "proposed" ? { ...n, resolved: "kept" } : n)));
+      const r = await memoryApi.edit(memory.id, content === undefined ? { status: "active" } : { status: "active", content });
+      setNotes((ns) => ns.map((n) => (n.id === noteId && n.kind === "proposed"
+        ? { ...n, memory: { ...n.memory, content: r.memory.content }, resolved: "kept" } : n)));
     } catch (err) {
       fail(err);
     }

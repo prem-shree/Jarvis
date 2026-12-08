@@ -17,7 +17,7 @@ Phase 4 in the original plan is **persistent memory**: JARVIS remembers your pre
 | A2 | **Preload Whisper at start-up.** | Whisper (and the GPU self-test) loads when the mic is first turned on, so the first request of a session is a few seconds slower. Loading it in the background at start-up removes that delay. | S | no |
 | A3 | **Pick the Whisper model from the GPU result.** | On a working GPU, `small.en` is markedly more accurate than `base.en` and still fast. Make that the automatic choice when the self-test passes and the model is downloaded. | S | step 1 timings |
 | A4 | **Speak sooner.** | Start synthesis at the first clause instead of the first full sentence, which cuts several hundred ms from "You stop talking → JARVIS speaks". | M | step 4 latency |
-| A5 | **Personal wake-word verifier (opt-in).** | openWakeWord can add a small verifier trained on ~20 samples of *your* voice. That sharply cuts false wakes from other voices and TV. The samples are recorded with explicit consent, kept locally and deletable. | M | steps 2 and 3a: only if accuracy or false wakes miss the pass mark |
+| A5 | **Personal wake-word verifier (opt-in).** | openWakeWord can add a small verifier trained on ~20 samples of *your* voice. That sharply cuts false wakes from other voices and TV. The samples are recorded with explicit consent, kept locally and deletable. It only affects waking; it is never used to approve deletions. | M | steps 2 and 3a: only if accuracy or false wakes miss the pass mark |
 | A6 | **Windows CI.** | A GitHub Actions Windows runner can execute `setup.ps1`, the doctor, pytest and the browser tests on every push. That's the one part I couldn't run in my Linux environment. | S | no |
 | A7 | **Self-echo safeguard.** | If step 3b.3 shows JARVIS interrupting itself through the speakers, raise the speech-detector threshold automatically while it talks, rather than asking you to untick *Interrupt JARVIS by talking*. | S | step 3b.3 |
 
@@ -27,20 +27,19 @@ Recommendation: do **A2 and A6** regardless. Pick the others from your results.
 
 ## 4B: persistent memory and session summaries
 
-The full technical design (revision 2, incorporating all your decisions) is **[PHASE4_ARCHITECTURE.md](PHASE4_ARCHITECTURE.md)**. In short:
+The full technical design (revision 4; revision 3 approved as the direction, plus your final safety requirements) is **[PHASE4_ARCHITECTURE.md](PHASE4_ARCHITECTURE.md)**. In short:
 
 ### What you'd get
 
 - **Off until you switch it on.** After the upgrade, memory is OFF. A one-time explanation shows how it works, and only *Turn memory on* enables it. Nothing is activated or summarised behind your back.
 - **"Remember that I take my coffee black."** Saved immediately, no second confirmation. The chat shows *Saved · Edit · Undo*.
 - **Inferred suggestions** ("your sister Priya lives in Leeds") wait as **pending proposals**. They appear in the chat and the Memory panel only, are never spoken, and can be reviewed later.
-- **Spoken confirmation of deletions, with strict safeguards.**
-  - JARVIS speaks only a count ("3 memories about Priya"), never the memories themselves.
-  - The full list stays on screen, and Confirm and Cancel are always available.
-  - A "yes" counts only as your very next utterance after the question, within 30 s, with the card visible, recognised with high confidence and in a quiet room.
-  - Anything hedged, uncertain or possibly from someone else means no deletion: JARVIS asks once more, then falls back to the button.
-  - Claude itself can never confirm a deletion.
-  - Voice confirmation can be switched off entirely.
+- **The on-screen button is the primary way to confirm a deletion.** JARVIS speaks only a count ("3 memories about Priya"), never the memories themselves. The full list stays on screen, and Confirm and Cancel are always available. Claude itself can never confirm a deletion.
+- **Optional spoken confirmation, off by default.** You enable it in Voice settings, after an explanation that says plainly it is **not identity verification**. When enabled:
+  - a "yes" counts only as your very next utterance after the question, within 30 s, with the card visible, an exact short answer, recognised with high confidence and in a quiet room;
+  - any uncertainty, hedge or possible other speaker means no deletion and **the button is required**: one voice attempt per deletion, never retried;
+  - any "no", "don't" or "cancel" in the answer rules out approval;
+  - closing the card invalidates the whole confirmation, including an answer still being processed.
 - **"Forget this" / "forget everything about X".** Always previewed: every affected memory is listed together, plus the summaries that would be rewritten. Deletion happens only after you confirm, followed by a 10-second undo. **Conversations are never deleted as part of forgetting;** that is a separate, explained action.
 - **Relevant memories only.** Each request carries at most a few memories that match what you asked, or none. "Used N memories" under each reply shows which.
 - **A dedicated Memory panel:** search, edit (with history and revert), pin, mark as sensitive, delete, review proposals, manage summaries, and export to portable JSON.
@@ -52,7 +51,7 @@ The full technical design (revision 2, incorporating all your decisions) is **[P
 
 1. Store, schema and migration (memory off), revisions, credential filter, REST API with confirmed forget and undo.
 2. Intent detection, Gatekeeper and the tool loop.
-   - 2b. Voice confirmation: speech-recognition confidence, the safeguard checks, fixed spoken templates, and their full test matrix.
+   - 2b. Optional voice confirmation (off by default): the setting and its explanation, speech-recognition confidence, the safeguard checks, fixed spoken templates, and the full test matrix (second person, TV audio, cancel never approval, closing the card).
 3. Relevance-based retrieval and "Used N memories".
 4. UI: first-run explanation, Memory panel, chips, forget confirmation card, undo.
 5. Session summaries with the configurable model, plus a summary-accuracy test set.
@@ -69,7 +68,7 @@ Size: about the same as Phase 3. Each milestone is its own commit, with all exis
 | Inferred memories | Ask first; shown only in the chat and the panel, never spoken |
 | Explicit "remember this" | Saved immediately |
 | Forgetting (including "forget this") | Always previewed in full and confirmed, then a 10-second undo |
-| Spoken confirmation | Allowed, with strict safeguards: summary-only speech, list on screen, direct answers only, rejected when uncertain, buttons always available |
+| Spoken confirmation | Optional and **off by default**; the button is primary. When enabled: strict safeguards, not identity verification, button required on any uncertainty (no retries), cancel never approval, closing the card invalidates everything |
 | Conversations | Never deleted by forgetting; a separate, explained action |
 | Memory panel | Dedicated panel, separate from Sessions |
 | Session summaries | Included; cheaper, configurable model |
@@ -79,13 +78,13 @@ Size: about the same as Phase 3. Each milestone is its own commit, with all exis
 | Retrieval | Relevance-first; no personal information without a match |
 | Disabling | Stops retrieval and creation; deletes nothing |
 
-No design questions remain open. PHASE4_ARCHITECTURE.md revision 3 is the final version for your approval.
+No design questions remain open. Revision 3 is approved as the design direction; revision 4 adds your final safety requirements for spoken confirmation.
 
 ## Next steps
 
-1. You run [VALIDATION.md](VALIDATION.md) and send the results.
-2. Together we decide which 4A items the results call for, and whether to proceed with Phase 4.
-3. Only then does implementation start, beginning with milestone 1.
+1. You run [VALIDATION.md](VALIDATION.md) on the Alienware and send the results.
+2. Together we finalise the 4A hardening priorities from those results.
+3. Then implementation proceeds milestone by milestone, starting with milestone 1, each reviewed before the next. Until then the Phase 3 code stays unchanged.
 
 ---
 

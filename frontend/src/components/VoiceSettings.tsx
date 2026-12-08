@@ -1,7 +1,9 @@
 import { useEffect, useRef } from "react";
+import type { MemoryApi } from "../hooks/useMemory";
 import type { VoiceApi } from "../hooks/useVoice";
+import { VoiceConfirmSetting } from "./VoiceConfirmSetting";
 
-export function VoiceSettings({ voice, onClose }: { voice: VoiceApi; onClose: () => void }) {
+export function VoiceSettings({ voice, memory, onClose }: { voice: VoiceApi; memory?: MemoryApi; onClose: () => void }) {
   const { prefs, updatePrefs, devices, status } = voice;
   const dialogRef = useRef<HTMLDivElement>(null);
 
@@ -146,6 +148,7 @@ export function VoiceSettings({ voice, onClose }: { voice: VoiceApi; onClose: ()
               <input type="checkbox" checked={prefs.retain_audio} onChange={(e) => updatePrefs({ retain_audio: e.target.checked })} />
               Keep recordings of what I say (off by default)
             </label>
+            {memory && <VoiceConfirmSetting memory={memory} />}
             {prefs.retain_audio && (
               <p className="hint warn">
                 Each recognised utterance is saved as a WAV file in <code>data/recordings/</code> on this computer. Turn this off to stop; delete the folder to remove existing files.

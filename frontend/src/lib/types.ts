@@ -87,7 +87,97 @@ export interface MessageMeta {
   latency_ms?: number;
   first_token_ms?: number | null;
   interrupted?: boolean;
+  /** Memories this reply was given ("Used N memories"). */
+  memory_ids?: number[];
+  digest_ids?: string[];
+  memory_ops?: { op: string; id?: number; request_id?: string }[];
 }
+
+// ------------------------------------------------------------------ memory
+export type MemoryKind = "profile" | "preference" | "person" | "project" | "routine" | "fact";
+
+export interface MemoryItem {
+  id: number;
+  content: string;
+  kind: MemoryKind;
+  subject: string;
+  status: "active" | "pending";
+  origin: "explicit" | "inferred" | "manual";
+  pinned: boolean;
+  sensitive: boolean;
+  created_at: string;
+  updated_at: string;
+  last_used_at: string | null;
+  use_count: number;
+  expires_at?: string | null;
+  replaces_id?: number | null;
+  replaces?: MemoryItem;
+}
+
+export interface MemoryRevision {
+  id: number;
+  memory_id: number;
+  content: string;
+  kind: string;
+  subject: string;
+  pinned: boolean;
+  sensitive: boolean;
+  changed_by: string;
+  changed_at: string;
+}
+
+export interface MemoryCounts {
+  active: number;
+  pending: number;
+  revisions: number;
+  summaries: number;
+}
+
+export interface MemoryPrefs {
+  enabled: boolean;
+  intro_seen: boolean;
+  propose_inferred: boolean;
+  session_summaries: boolean;
+  context_budget_tokens: number;
+  pending_days: number;
+  digest_idle_minutes: number;
+  voice_confirm_deletions: boolean;
+}
+
+export interface SessionSummary {
+  conversation_id: string;
+  conversation_title?: string;
+  rolling: string | null;
+  digest: { title: string; summary: string; decisions: string[]; open_threads: string[] } | null;
+  excluded: boolean;
+  model: string | null;
+  updated_at: string;
+}
+
+export interface ForgetPreviewItem {
+  id: number;
+  kind: string;
+  subject: string;
+  content: string;
+  sensitive: boolean;
+  status: string;
+  created_at: string;
+}
+
+export interface ForgetPreview {
+  request_id: string;
+  about: string | null;
+  everything: boolean;
+  origin: "panel" | "chat";
+  memories: ForgetPreviewItem[];
+  pending: ForgetPreviewItem[];
+  summaries: { conversation_id: string; title?: string }[];
+  expires_in: number;
+  requires_typed: string | null;
+  conversations_deleted: false;
+}
+
+export type ForgetAnswerResult = "deleted" | "cancelled" | "button_required" | "changed" | "invalid" | "discarded";
 
 export interface ChatMessage {
   id: number | string;
@@ -168,6 +258,8 @@ export type ServerEvent =
       text: string;
       final: boolean;
       discarded?: boolean;
+      /** Consumed as an answer to a deletion card: never a chat turn. */
+      answer?: boolean;
       stt_ms?: number;
       audio_ms?: number;
     }
@@ -184,4 +276,25 @@ export type ServerEvent =
   | { type: "tts_start"; speech_id: number; sample_rate: number; voice: string }
   | { type: "tts_end"; speech_id: number }
   | { type: "tts_stop"; speech_id: number }
-  | { type: "voice_settings"; settings: VoicePrefs };
+  | { type: "voice_settings"; settings: VoicePrefs }
+  | { type: "memory_saved"; memory: MemoryItem; undo_id: string }
+  | { type: "memory_updated"; memory: MemoryItem; undo_id: string | null }
+  | { type: "memory_proposed"; memory: MemoryItem }
+  | { type: "memory_notice"; message: string }
+  | { type: "memory_changed"; op: string; ids: number[] }
+  | { type: "memory_settings"; settings: MemoryPrefs }
+  | { type: "memory_forget_request"; request: ForgetPreview; changed?: boolean }
+  | { type: "memory_forget_closed"; request_id: string; reason: string }
+  | { type: "memory_forget_voice"; request_id: string; state: "listening" | "closed"; reason?: string; hint?: string; seconds?: number }
+  | {
+      type: "memory_forget_answer";
+      request_id: string;
+      via: "voice" | "typed";
+      result: ForgetAnswerResult;
+      heard: string;
+      reason?: string;
+      message?: string;
+      undo_id?: string;
+      count?: number;
+    }
+  | { type: "memory_undo"; undo_id: string; label: string; expires_in: number };

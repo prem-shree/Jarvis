@@ -10,7 +10,11 @@ import { VoicePanel } from "./components/VoicePanel";
 import { VoiceDiagnostics } from "./components/VoiceDiagnostics";
 import { VoiceSettings } from "./components/VoiceSettings";
 import { Waveform } from "./components/Waveform";
+import { MemoryNotes, UndoBar } from "./components/MemoryNotes";
+import { MemoryPanel, UsedMemories } from "./components/MemoryPanel";
 import { useJarvisSocket } from "./hooks/useJarvisSocket";
+import { useMemory } from "./hooks/useMemory";
+import type { MemoryApi } from "./hooks/useMemory";
 import { useVoice } from "./hooks/useVoice";
 import type { VoiceApi } from "./hooks/useVoice";
 import { api } from "./lib/api";
@@ -48,6 +52,9 @@ export function App() {
   const voiceRef = useRef<VoiceApi | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [diagOpen, setDiagOpen] = useState(false);
+  const [memoryOpen, setMemoryOpen] = useState(false);
+  const [noticeDismissed, setNoticeDismissed] = useState(false);
+  const memoryRef = useRef<MemoryApi | null>(null);
 
   const refreshLists = useCallback(() => {
     api.conversations().then(setConversations).catch(() => {});
@@ -67,6 +74,7 @@ export function App() {
   const onEvent = useCallback(
     (e: ServerEvent) => {
       if (voiceRef.current?.handleEvent(e)) return;
+      if (memoryRef.current?.handleEvent(e)) return;
       switch (e.type) {
         case "hello":
           setAdminTitle(e.admin_title);
@@ -127,6 +135,8 @@ export function App() {
     },
     [send],
   );
+  const memory = useMemory(send);
+  memoryRef.current = memory;
   const voice = useVoice({ link, send, sendBinary, onFinalTranscript: (text) => sendChat(text, "voice") });
   voiceRef.current = voice;
 
@@ -180,6 +190,7 @@ export function App() {
 
   const switchTo = (id: string | null) => {
     if (busy) handleCancel();
+    memory.leaveConversation();      // closes this session's deletion cards
     setError(null);
     setStreaming(null);
     setActiveId(id);
@@ -193,7 +204,7 @@ export function App() {
     try {
       await api.deleteConversation(c.id);
       setConversations((cs) => cs.filter((x) => x.id !== c.id));
-      if (activeIdRef.current === c.id) switchTo(null);
+      if (activeIdRef.current === c.id) switchTo(null);   // the server also closes its cards
     } catch {
       setError("Couldn't delete that session.");
     }
@@ -209,6 +220,10 @@ export function App() {
         e.preventDefault();
         voice.toggleMic();
       }
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "y") {
+        e.preventDefault();
+        setMemoryOpen((v) => !v);
+      }
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "j") {
         e.preventDefault();
         voice.talkNow();
@@ -221,7 +236,8 @@ export function App() {
   return (
     <div className="app">
       <div className="backdrop" aria-hidden="true" />
-      <Header link={link} model={model} micState={voice.micState} onToggleMic={voice.toggleMic} />
+      <Header link={link} model={model} micState={voice.micState} onToggleMic={voice.toggleMic}
+        memoryOn={memory.loaded ? memory.prefs.enabled : null} onOpenMemory={() => setMemoryOpen(true)} />
       <main className="grid">
         <aside className="col col--left">
           <SessionsPanel
@@ -256,6 +272,19 @@ export function App() {
             partial={voice.partial}
             userSpeaking={voice.userSpeaking}
             wakeHint={micOn && voice.mode === "wake" ? (voice.phase === "armed" ? voice.wakeLabel : "") : null}
+            extras={
+              <>
+                {memory.loaded && !memory.prefs.enabled && !memory.prefs.intro_seen && !noticeDismissed && !memoryOpen && (
+                  <div className="mem-note mem-note--notice mem-upgrade" role="note">
+                    <span>New: long-term memory. It is <strong>off</strong> until you turn it on.</span>
+                    <button className="btn btn--ghost" onClick={() => setMemoryOpen(true)}>Learn more</button>
+                    <button className="icon-btn icon-btn--visible" aria-label="Dismiss" onClick={() => setNoticeDismissed(true)}>×</button>
+                  </div>
+                )}
+                <MemoryNotes memory={memory} />
+              </>
+            }
+            replyFooter={(m) => <UsedMemories ids={m.meta?.memory_ids} digests={m.meta?.digest_ids} />}
           />
         </section>
 
@@ -275,10 +304,14 @@ export function App() {
             wakeReady={voice.status ? voice.status.wake.installed : null}
             wakeOn={voice.prefs.activation === "wake_word"}
             sttDevice={voice.status?.stt.device ?? null}
+            memory={memory.loaded ? { enabled: memory.prefs.enabled, count: memory.counts?.active ?? 0 } : null}
+            onOpenMemory={() => setMemoryOpen(true)}
           />
         </aside>
       </main>
-      {settingsOpen && <VoiceSettings voice={voice} onClose={() => setSettingsOpen(false)} />}
+      {settingsOpen && <VoiceSettings voice={voice} memory={memory} onClose={() => setSettingsOpen(false)} />}
+      {memoryOpen && <MemoryPanel memory={memory} onClose={() => setMemoryOpen(false)} />}
+      <UndoBar memory={memory} />
       {diagOpen && <VoiceDiagnostics voice={voice} onClose={() => setDiagOpen(false)} />}
     </div>
   );

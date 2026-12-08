@@ -10,6 +10,7 @@ Also renders the spoken test audio (with Piper) used as the fake microphone.
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 import wave
 from pathlib import Path
@@ -30,10 +31,52 @@ LONG_REPLY = " ".join(
 
 
 class ScriptedLLM(FakeClient):
-    """Short answer for the capital question; a long one for 'story' requests."""
+    """Short answer for the capital question; a long one for 'story' requests.
+
+    With memory on (tools offered) it calls the memory tools the way a real
+    model would for "remember that ...", an incidental preference ("I love
+    ...") and "forget everything about ...". The backend decides what each
+    call may do, exactly as with Claude.
+    """
+
+    def _say(self, reply: str, **params):
+        words = [w + " " for w in reply.split(" ")]
+        self.scripts.append(dict(chunks=words, stop_reason="end_turn", delay=0.01, error=None, final_text=reply))
+        return super()._stream(**params)
+
+    def _tool(self, name: str, inp: dict, **params):
+        self.scripts.append(dict(chunks=(), stop_reason="tool_use", delay=0.0, error=None, final_text="",
+                                 tool_calls=[(name, inp)]))
+        return super()._stream(**params)
 
     def _stream(self, **params):
-        last = [m for m in params["messages"] if m["role"] == "user"][-1]["content"].lower()
+        users = [m for m in params["messages"] if m["role"] == "user"]
+        content = users[-1]["content"]
+        if isinstance(content, list):          # tool results came back
+            results = " ".join(str(r.get("content", "")) for r in content)
+            if "confirmation card" in results:
+                return self._say("I've put the full list on your screen.", **params)
+            if "Saved as memory" in results:
+                return self._say("Noted. I'll remember that.", **params)
+            return self._say("Understood.", **params)
+        original = content
+        last = content.lower()
+        if params.get("tools"):
+            m = re.search(r"remember that (.+)", original, re.IGNORECASE)
+            if m:
+                fact = m.group(1).strip().rstrip(".!") + "."
+                return self._tool("remember", {"content": fact[0].upper() + fact[1:], "kind": "fact",
+                                               "subject": "", "sensitive": False, "user_asked": True}, **params)
+            m = re.search(r"\bi love (\w+)", last)
+            if m:
+                return self._tool("remember", {"content": f"Loves {m.group(1)}.", "kind": "preference",
+                                               "subject": m.group(1), "sensitive": False, "user_asked": False},
+                                  **params)
+            m = re.search(r"forget (?:everything )?about (?:my )?(\w+)", last)
+            if m:
+                return self._tool("forget", {"ids": [], "about": m.group(1)}, **params)
+        if "coffee" in last:
+            return self._say("You take it black, as I recall.", **params)
         if "story" in last or "history" in last:
             reply = LONG_REPLY
         elif "joke" in last:
@@ -75,6 +118,13 @@ def make_audio(out: Path) -> None:
     write_wav(out / "barge_in.wav", np.concatenate([
         sil(4.0), render(tts, voice, "Tell me the history of the archives."), sil(9.0),
         render(tts, voice, "Stop. Tell me a joke instead."), sil(60)]))
+    # Phase 4 (memory): a spoken "remember", and spoken answers to a deletion card.
+    write_wav(out / "mem_remember.wav", np.concatenate([
+        sil(4.0), render(tts, voice, "Remember that the boiler is serviced in March."), sil(60)]))
+    for name, answer in (("mem_yes", "Yes, please."), ("mem_hedge", "I think so.")):
+        write_wav(out / f"{name}.wav", np.concatenate([
+            sil(4.0), render(tts, voice, "Forget everything about my garden."), sil(16.0),
+            render(tts, voice, answer), sil(60)]))
     # Phase 3 (wake word):
     # 3) talk without the wake word (must be ignored), then "Hey Jarvis" + question
     write_wav(out / "wake.wav", np.concatenate([

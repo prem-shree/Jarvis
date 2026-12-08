@@ -28,6 +28,11 @@ MAX_NO_SPEECH = 0.3
 SECOND_DECODE_TEMPERATURE = 0.2
 LOUDNESS_MISMATCH_DB = 12.0     # coarse; not speaker identification
 PITCH_MISMATCH_RATIO = 1.6      # coarse; not speaker identification
+MIN_PITCH_AGREEMENT = 0.8       # share of voiced frames within PITCH_MISMATCH_RATIO of the request
+# Why per frame as well as the median: when another voice overlaps yours
+# (you say "No", someone else says "Yes"), Whisper may hear only their "Yes",
+# and the median of the mixture can land between the two voices, close
+# enough to pass. Frame by frame, the other voice's frames stand out.
 PRIOR_SPEECH_FRAMES = 3         # ~100 ms of speech-like sound while JARVIS was silent
 MIN_QUIET_COVERAGE = 0.9        # how much of the quiet period the VAD must have seen
 MIXED_MAX_WORDS = 8
@@ -180,6 +185,7 @@ class Evidence:
     prior_coverage: float           # share of those 2 s the VAD actually saw
     loudness_db: float | None = None
     pitch_hz: float | None = None
+    pitch_frames: tuple[float, ...] = ()   # f0 of each voiced frame; empty = not measured
 
 
 @dataclass
@@ -247,6 +253,12 @@ def assess(first: Decode, second: Decode | None, ev: Evidence, ref: Reference | 
     ratio = max(ev.pitch_hz, ref.pitch_hz) / min(ev.pitch_hz, ref.pitch_hz)
     if ratio > PITCH_MISMATCH_RATIO:
         return Verdict("button", "pitch_mismatch")
+    if not ev.pitch_frames:
+        return Verdict("button", "no_pitch")
+    agree = sum(1 for f in ev.pitch_frames
+                if max(f, ref.pitch_hz) / min(f, ref.pitch_hz) <= PITCH_MISMATCH_RATIO)
+    if agree / len(ev.pitch_frames) < MIN_PITCH_AGREEMENT:
+        return Verdict("button", "pitch_inconsistent")
     return Verdict("approve", "accepted", _confidence(first, second))
 
 

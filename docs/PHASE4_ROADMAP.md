@@ -69,7 +69,7 @@ Progress (each milestone is a separate commit with its own tests):
 | 2. Intent detection, Gatekeeper, tool loop | **Done** |
 | 2b. Optional voice confirmation | **Done** (automated tests; not yet validated on your hardware) |
 | 3. Retrieval and "Used N memories" | **Done** |
-| 4. UI | Not started |
+| 4. UI | **Done** (automated tests and browser E2E; not yet checked on your hardware) |
 | 5. Session summaries | Not started |
 | 6. Docs and validation | Not started |
 
@@ -106,6 +106,16 @@ Notes on milestone 3:
 - **Sensitive memories** follow the same rule even when pinned: only when your own words name their subject.
 - `meta.memory_ids` lists exactly the memories a reply was given (from the context and from tool searches), and `meta.digest_ids` the session digests. The UI's "Used N memories" (milestone 4) reads them.
 - The rolling summary of the current conversation arrives with milestone 5.
+
+Notes on milestone 4:
+
+- **Where cards appear:** a card opened from the chat is shown under the reply, and also pinned at the top of the Memory panel while it is open, so it stays reachable if you scroll. A card opened from the panel stays in the panel.
+- **Visibility** is the card's own: at least half of it in view *and* the window visible. If a card has more than one copy on screen, it counts as shown when any copy is. Re-rendering never reports it hidden for a moment (an earlier draft did, which correctly closed voice windows for good; the browser tests caught it).
+- **Switching or leaving a session** cancels that session's open chat cards (nothing is deleted).
+- **Answers to a card** appear as a short note in the chat and are not added to the conversation history (as in milestone 2b).
+- **Browser test limits:** the "card not on screen" test hides the page by simulating the browser's `visibilityState`; minimising a real window is part of the hardware checks.
+
+Safeguard strengthened during milestone 4 (no rule relaxed): repeated runs of the real-model fixtures showed that "you say *No* while another person says *Yes*" was sometimes **accepted** (about 1 run in 6; Piper's synthesis varies from run to run). Whisper heard only "Yes.", and the median pitch of the two overlapping voices (129–157 Hz) fell within 1.6× of the request's 98 Hz. The pitch check now also requires at least 80% of the answer's voiced frames to be within 1.6× of the request's pitch (`pitch_inconsistent` otherwise). Measured on the fixtures: your own answers score 0.93–1.0; another voice, alone or overlapping yours, scored 0.5 or lower. This narrows the residual risk; it does not remove it, and it is still not speaker identification. After the change, 16 of 16 instrumented runs of that fixture were rejected, but 1 of 10 full real-model runs still accepted it, so the test can still fail. It is kept strict, not relaxed. Offline, with a second *male* voice close in pitch to yours, "No" plus their "Yes" passed the pitch checks in 8 of 12 syntheses. Pitch cannot separate similar voices. Requiring every frame to agree was measured and rejected: it refused too many of your own answers ("Yes, please." passed in only 3 of 12) without fixing the similar-voice case.
 
 Measured with the real models (synthetic Piper voices, not your voice or room; `tests/test_voice_confirm_real.py`): "Yes, delete them" from the requesting voice was accepted. Every second-person, TV and echo fixture was rejected: by pitch mismatch, loudness mismatch, low recognition confidence, or because the first utterance was a different request. In "you say no while another person says yes", Whisper heard only "Yes."; only the coarse pitch check stopped it. A second person with a similar voice could get through in that case. This is the residual risk section 4.5d describes, and why the setting is off by default. With the approved confidence thresholds, some clean answers are also rejected (for one synthetic voice a plain "Yes." scored below −0.4): the result is "please use the button", never a deletion.
 

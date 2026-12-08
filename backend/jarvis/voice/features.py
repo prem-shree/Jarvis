@@ -31,14 +31,14 @@ def loudness_db(audio: np.ndarray, probs: list[float] | None = None) -> float | 
 PITCH_MAX_AUDIO_S = 4.0
 
 
-def pitch_hz(audio: np.ndarray) -> float | None:
-    """Median fundamental frequency of the voiced 64 ms frames (autocorrelation), or None."""
+def pitch_track(audio: np.ndarray) -> np.ndarray:
+    """Fundamental frequency (Hz) of each voiced 64 ms frame (32 ms hop, autocorrelation)."""
     n = FRAME * 2
     audio = audio[: int(PITCH_MAX_AUDIO_S * SAMPLE_RATE)]
     lo, hi = int(SAMPLE_RATE / PITCH_MAX_HZ), int(SAMPLE_RATE / PITCH_MIN_HZ)
     starts = range(0, len(audio) - n + 1, FRAME)
     if not starts:
-        return None
+        return np.zeros(0)
     frames = np.stack([audio[i:i + n] for i in starts]).astype(np.float64)
     frames -= frames.mean(axis=1, keepdims=True)
     energy = np.einsum("ij,ij->i", frames, frames)
@@ -50,7 +50,12 @@ def pitch_hz(audio: np.ndarray) -> float | None:
     with np.errstate(divide="ignore", invalid="ignore"):
         strength = np.where(energy > 0, peak / energy, 0.0)
     voiced = (energy / n >= 1e-6) & (strength >= 0.45)   # louder than ~-60 dBFS and periodic
-    f0s = SAMPLE_RATE / lags[voiced]
+    return (SAMPLE_RATE / lags[voiced]).astype(np.float64)
+
+
+def pitch_hz(audio: np.ndarray, track: np.ndarray | None = None) -> float | None:
+    """Median fundamental frequency of the voiced frames, or None (fewer than 3)."""
+    f0s = pitch_track(audio) if track is None else track
     if len(f0s) < 3:
         return None
     return float(np.median(f0s))

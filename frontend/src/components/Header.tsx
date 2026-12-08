@@ -7,9 +7,11 @@ interface Props {
   model: string | null;
   micState: MicState;
   onToggleMic: () => void;
+  memoryOn?: boolean | null;
+  onOpenMemory?: () => void;
 }
 
-export function Header({ link, model, micState, onToggleMic }: Props) {
+export function Header({ link, model, micState, onToggleMic, memoryOn = null, onOpenMemory }: Props) {
   const micOpen = micState !== "off" && micState !== "error";
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
@@ -25,6 +27,13 @@ export function Header({ link, model, micState, onToggleMic }: Props) {
       </div>
       <div className="topbar__meta">
         {model && <span className="chip">{model}</span>}
+        {onOpenMemory && (
+          <button className={`chip memory-chip ${memoryOn ? "memory-chip--on" : ""}`} onClick={onOpenMemory}
+            title="Memory panel (Ctrl+Shift+Y)">
+            <span className="dot" />
+            {memoryOn ? "Memory on" : "Memory off"}
+          </button>
+        )}
         <button
           className={`chip mic-chip ${micOpen ? "mic-chip--live" : ""}`}
           onClick={onToggleMic}

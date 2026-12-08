@@ -183,13 +183,14 @@ class AnswerController(AnswerHook):
             await self._answer_event(req.id, "voice", "discarded", "")
             return None
         loud = features.loudness_db(audio, facts.probs)
-        pitch = features.pitch_hz(audio)
+        track = features.pitch_track(audio)
+        pitch = features.pitch_hz(audio, track)
         ev = vc.Evidence(
             duration_s=facts.duration_s, speech_runs=facts.speech_runs,
             overlapped_playback=facts.overlapped_playback,
             started_s_after_prompt=(facts.start_clock - (w.opened_clock or 0)) / SAMPLE_RATE,
             prior_speech_frames=facts.prior_speech_frames, prior_coverage=facts.prior_coverage,
-            loudness_db=loud, pitch_hz=pitch)
+            loudness_db=loud, pitch_hz=pitch, pitch_frames=tuple(float(f) for f in track))
         verdict = vc.assess(vc.Decode(first.text, first.segments),
                             vc.Decode(second.text, second.segments) if second else None, ev, w.reference)
         log.info("voice answer: %s (%s)", verdict.action, verdict.reason)

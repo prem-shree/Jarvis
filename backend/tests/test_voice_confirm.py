@@ -152,7 +152,8 @@ def d(text, **seg):
 
 def ev(**kw):
     base = dict(duration_s=1.0, speech_runs=1, overlapped_playback=False, started_s_after_prompt=3.0,
-                prior_speech_frames=0, prior_coverage=1.0, loudness_db=-20.0, pitch_hz=120.0)
+                prior_speech_frames=0, prior_coverage=1.0, loudness_db=-20.0, pitch_hz=120.0,
+                pitch_frames=(118.0, 121.0, 120.0, 124.0, 119.0, 122.0))
     return Evidence(**{**base, **kw})
 
 
@@ -182,6 +183,10 @@ def test_all_checks_passing_approves_with_confidence():
     (d("yes"), d("yes"), ev(started_s_after_prompt=31.0), REF, "window_expired"),
     (d("yes"), d("yes"), ev(), None, "no_reference"),
     (d("yes"), d("yes"), ev(pitch_hz=None), REF, "no_pitch"),
+    (d("yes"), d("yes"), ev(pitch_frames=()), REF, "no_pitch"),
+    # A "No" in your voice under someone else's "Yes": the median passes, the frames don't.
+    (d("yes"), d("yes"), ev(pitch_hz=150.0, pitch_frames=(120.0, 118.0, 240.0, 250.0, 245.0)), REF,
+     "pitch_inconsistent"),
     (d("yes but keep one"), d("yes but keep one"), ev(), REF, "mixed"),
     (d("yeah maybe"), None, ev(), REF, "ambiguous"),
     (d(""), None, ev(), REF, "unclear"),

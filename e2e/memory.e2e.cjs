@@ -1,0 +1,348 @@
+/*
+ * Browser end-to-end tests for Phase 4 memory: a real Chromium against the
+ * real backend (real Whisper / Piper / Silero for the spoken scenarios); only
+ * the LLM is scripted (e2e/server.py), and it calls the memory tools the way a
+ * real model would. The backend decides what each call may do.
+ *
+ *   node e2e/memory.e2e.cjs           (needs: models downloaded, UI built, playwright)
+ */
+const { spawn } = require("child_process");
+const path = require("path");
+const fs = require("fs");
+const os = require("os");
+const { chromium } = require("playwright");
+
+const ROOT = path.resolve(__dirname, "..");
+const PY = process.platform === "win32" ? path.join(ROOT, ".venv", "Scripts", "python.exe") : path.join(ROOT, ".venv", "bin", "python");
+const PORT = 8798;
+const URL = `http://127.0.0.1:${PORT}/`;
+const CACHE = path.join(__dirname, ".cache");
+const DB = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "jarvis-mem-e2e-")), "e2e.db");
+const SHOTS = process.env.E2E_SHOTS || path.join(CACHE, "shots");
+
+let server = null;
+
+function startServer() {
+  server = spawn(PY, [path.join(__dirname, "server.py"), "--port", String(PORT), "--db", DB], {
+    cwd: path.join(ROOT, "backend"),
+    stdio: ["ignore", "inherit", "inherit"],
+  });
+  return waitFor(async () => (await fetch(URL + "api/health").catch(() => null))?.ok, 20000, "server start");
+}
+
+async function stopServer() {
+  if (!server) return;
+  const s = server;
+  server = null;
+  s.kill("SIGTERM");
+  await new Promise((r) => s.once("exit", r));
+}
+
+async function waitFor(fn, timeout, what) {
+  const end = Date.now() + timeout;
+  while (Date.now() < end) {
+    if (await fn()) return;
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  throw new Error(`timed out waiting for ${what}`);
+}
+
+async function launch({ wav = "question.wav" } = {}) {
+  const args = ["--use-fake-device-for-media-stream", "--autoplay-policy=no-user-gesture-required",
+    "--use-fake-ui-for-media-stream", `--use-file-for-fake-audio-capture=${path.join(CACHE, wav)}`];
+  const browser = await chromium.launch({ args });
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, acceptDownloads: true });
+  await context.grantPermissions(["microphone"], { origin: URL.slice(0, -1) });
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  page.on("console", (m) => m.type() === "error" && !/Failed to load resource/.test(m.text()) && errors.push(m.text()));
+  await page.goto(URL);
+  await page.waitForSelector(".link--online", { timeout: 15000 });
+  return { browser, page, errors };
+}
+
+async function api(pathname, method = "GET", body) {
+  const r = await fetch(URL + pathname, {
+    method, headers: { "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const data = await r.json().catch(() => null);
+  if (!r.ok) throw new Error(`${method} ${pathname}: ${r.status} ${JSON.stringify(data)}`);
+  return data;
+}
+
+const memories = async (status) => (await api(`api/memory?limit=1000${status ? `&status=${status}` : ""}`)).items;
+const activity = async () => (await api("api/activity?limit=300")).map((a) => `${a.action}|${a.detail}`);
+
+async function wipe() {
+  const r = await api("api/memory/forget", "POST", { all: true });
+  if (r.request) await api(`api/memory/forget/${r.request.request_id}/confirm`, "POST", { typed: "FORGET" });
+}
+
+async function addMemory(content, subject = "", extra = {}) {
+  return api("api/memory", "POST", { content, subject, kind: "fact", ...extra });
+}
+
+async function typeChat(page, text) {
+  const box = page.locator('textarea[aria-label="Message JARVIS"]');
+  await box.fill(text);
+  await box.press("Enter");
+}
+
+async function lastReplyDone(page, n) {
+  await waitFor(async () => (await page.$$(".msg--assistant:not(.msg--live)")).length >= n, 15000, `${n} replies`);
+}
+
+const results = [];
+async function scenario(name, fn) {
+  const t0 = Date.now();
+  try {
+    await fn();
+    results.push([name, "PASS", Date.now() - t0]);
+    console.log(`PASS  ${name} (${((Date.now() - t0) / 1000).toFixed(1)}s)`);
+  } catch (err) {
+    results.push([name, "FAIL", Date.now() - t0, err.message]);
+    console.log(`FAIL  ${name}: ${err.message}`);
+  }
+}
+
+function assert(cond, msg) {
+  if (!cond) throw new Error(msg);
+}
+
+(async () => {
+  const clips = ["question.wav", "mem_remember.wav", "mem_yes.wav", "mem_hedge.wav"];
+  if (!clips.every((c) => fs.existsSync(path.join(CACHE, c)))) {
+    await new Promise((res, rej) =>
+      spawn(PY, [path.join(__dirname, "server.py"), "--db", DB, "--make-audio", CACHE], { cwd: path.join(ROOT, "backend"), stdio: "inherit" })
+        .on("exit", (c) => (c === 0 ? res() : rej(new Error("audio render failed")))),
+    );
+  }
+  fs.mkdirSync(SHOTS, { recursive: true });
+  await startServer();
+  await api("api/voice/settings", "PUT", { activation: "manual" });
+
+  await scenario("first run: memory is off; the explanation card turns it on", async () => {
+    const { browser, page, errors } = await launch();
+    assert(/memory off/i.test(await page.textContent(".memory-chip")), "header chip should say Memory off");
+    assert((await page.textContent('[data-module="memory"] .module__tag')).trim() === "OFF", "modules should say OFF");
+    await page.waitForSelector(".mem-upgrade");
+    await page.click(".mem-upgrade >> text=Learn more");
+    await page.waitForSelector(".mem-intro");
+    const intro = await page.textContent(".mem-intro");
+    for (const s of ["this computer", "Used N memories", "Deleting always asks first", "credentials", "deletes nothing"]) {
+      assert(intro.includes(s), `intro should mention "${s}"`);
+    }
+    await page.screenshot({ path: path.join(SHOTS, "memory-intro.png") });
+    await page.click("text=Turn memory on");
+    await page.waitForSelector(".memory-chip--on");
+    await page.keyboard.press("Escape");
+    await waitFor(async () => (await page.textContent('[data-module="memory"] .module__tag')).trim() === "ON · 0", 5000, "ON · 0");
+    assert((await activity()).some((a) => a.startsWith("memory enabled")), "memory enabled not logged");
+    assert(!errors.length, errors.join("\n"));
+    await browser.close();
+  });
+
+  await scenario("typed 'remember' saves with Undo; a later reply shows Used 1 memory", async () => {
+    const { browser, page, errors } = await launch();
+    await typeChat(page, "Remember that I take my coffee black");
+    await page.waitForSelector(".mem-note--saved >> text=coffee black");
+    assert((await memories("active")).some((m) => m.content.includes("coffee black") && m.origin === "explicit"), "not saved");
+    await lastReplyDone(page, 1);
+    await typeChat(page, "How do I take my coffee?");
+    await lastReplyDone(page, 2);
+    const used = page.locator(".msg--assistant .used-mem button").last();
+    assert(/Used 1 memory/.test(await used.textContent()), "Used N memories missing");
+    await used.click();
+    await page.waitForSelector(".used-mem li >> text=coffee black");
+    // Undo the save: gone.
+    await page.click(".mem-note--saved >> text=Undo");
+    await waitFor(async () => !(await memories("active")).some((m) => m.content.includes("coffee black")), 5000, "undo");
+    await page.screenshot({ path: path.join(SHOTS, "memory-chat.png") });
+    assert(!errors.length, errors.join("\n"));
+    await browser.close();
+  });
+
+  await scenario("an incidental preference is only a suggestion until kept", async () => {
+    const { browser, page } = await launch();
+    await typeChat(page, "I love sailing at the weekend");
+    await page.waitForSelector(".mem-note--proposed >> text=Loves sailing");
+    assert((await memories("pending")).length === 1 && !(await memories("active")).some((m) => m.content.includes("sailing")), "should be pending only");
+    await page.click(".mem-note--proposed >> text=Keep");
+    await waitFor(async () => (await memories("active")).some((m) => m.content === "Loves sailing."), 5000, "kept");
+    await browser.close();
+  });
+
+  await scenario("panel: add, search, edit, history, pin, export", async () => {
+    await wipe();
+    const { browser, page, errors } = await launch();
+    await page.keyboard.press("Control+Shift+Y");
+    await page.waitForSelector(".memory-panel");
+    await page.fill('input[aria-label="New memory"]', "Prefers metric units.");
+    await page.click(".mem-add >> text=Add");
+    await addMemory("Boiler is serviced in March.", "boiler");
+    await page.fill('input[aria-label="Search memories"]', "metric");
+    await waitFor(async () => (await page.$$(".mem-row")).length === 1, 5000, "search result");
+    await page.click(".mem-row >> text=Edit");
+    await page.fill('textarea[aria-label="Memory text"]', "Prefers metric units, always.");
+    await page.click(".mem-row >> text=Save");
+    await page.waitForSelector(".mem-row__text >> text=Prefers metric units, always.");
+    await page.click(".mem-row >> text=History");
+    await page.waitForSelector(".mem-history >> text=Prefers metric units.");
+    await page.click(".mem-row >> text=Pin");
+    await waitFor(async () => (await memories("active")).some((m) => m.pinned), 5000, "pinned");
+    const [download] = await Promise.all([page.waitForEvent("download"), page.click(".memory-panel__foot >> text=Export")]);
+    const file = await download.path();
+    const data = JSON.parse(fs.readFileSync(file, "utf8"));
+    assert(data.memories.some((m) => m.content === "Prefers metric units, always."), "export missing memory");
+    await page.screenshot({ path: path.join(SHOTS, "memory-panel.png") });
+    assert(!errors.length, errors.join("\n"));
+    await browser.close();
+  });
+
+  await scenario("chat 'forget' shows every match, deletes only on Confirm, then Undo restores", async () => {
+    await wipe();
+    for (const c of ["Priya lives in Leeds.", "Priya visits on 14 December.", "Priya is allergic to nuts."]) {
+      await addMemory(c, "Priya");
+    }
+    const { browser, page, errors } = await launch();
+    await typeChat(page, "Forget everything about Priya");
+    await page.waitForSelector(".forget-card");
+    assert((await page.$$(".forget-card__list li")).length === 3, "card should list all 3");
+    assert((await page.textContent(".forget-card")).includes("not"), "should say conversations are not deleted");
+    await lastReplyDone(page, 1);
+    assert((await memories()).length === 3, "nothing may be deleted before Confirm");
+    await page.screenshot({ path: path.join(SHOTS, "memory-forget-card.png") });
+    await page.click(".forget-card button >> text=Forget 3");
+    await page.waitForSelector(".undo-bar");
+    await waitFor(async () => (await memories()).length === 0, 5000, "deleted");
+    await page.click(".undo-bar >> text=Undo");
+    await waitFor(async () => (await memories()).length === 3, 5000, "restored");
+    assert((await activity()).some((a) => a.startsWith("forget confirmed|3 items") && a.includes("by button")), "log should say by button");
+    assert(!errors.length, errors.join("\n"));
+    await browser.close();
+  });
+
+  await scenario("panel delete asks first; Cancel deletes nothing; Forget everything needs FORGET typed", async () => {
+    const { browser, page } = await launch();
+    await page.keyboard.press("Control+Shift+Y");
+    await page.waitForSelector(".mem-row");
+    await page.locator(".mem-row >> text=Delete").first().click();
+    await page.waitForSelector(".memory-panel .forget-card");
+    await page.click(".memory-panel .forget-card >> text=Cancel");
+    await page.waitForSelector(".forget-card--cancelled");
+    assert((await memories()).length === 3, "cancel must delete nothing");
+    await page.click(".memory-panel__foot >> text=Forget everything…");
+    const card = page.locator(".forget-card").last();
+    await card.waitFor();
+    assert(await card.locator("text=Forget everything").last().isDisabled(), "button must wait for FORGET");
+    await card.locator("input").fill("FORGET");
+    await card.locator("button >> text=Forget everything").click();
+    await waitFor(async () => (await memories()).length === 0, 5000, "everything deleted");
+    await browser.close();
+  });
+
+  await scenario("voice: 'remember…' through the real speech pipeline", async () => {
+    await wipe();
+    const { browser, page } = await launch({ wav: "mem_remember.wav" });
+    await page.click("button.mic");
+    await page.waitForSelector(".mem-note--saved", { timeout: 30000 });
+    const m = await memories("active");
+    assert(m.some((x) => /boiler/i.test(x.content) && x.origin === "explicit"), `saved: ${JSON.stringify(m)}`);
+    await browser.close();
+  });
+
+  const garden = async () => {
+    await wipe();
+    for (const c of ["Garden bed one has tomatoes.", "Garden needs watering on Sundays.", "Garden shed key is blue."]) {
+      await addMemory(c, "garden");
+    }
+  };
+
+  await scenario("spoken confirmation is off by default: a spoken 'yes' changes nothing; the button works", async () => {
+    await garden();
+    assert((await api("api/memory/settings")).voice_confirm_deletions === false, "must be off by default");
+    const { browser, page } = await launch({ wav: "mem_yes.wav" });
+    await page.click("button.mic");
+    await page.waitForSelector(".forget-card", { timeout: 30000 });
+    await page.waitForSelector('.msg--user >> text=/yes/i', { timeout: 40000 });     // an ordinary message
+    assert(!(await page.$(".forget-card__listening")), "no voice window when off");
+    assert((await memories()).length === 3, "nothing deleted by voice");
+    await page.click(".forget-card button >> text=Forget 3");
+    await waitFor(async () => (await memories()).length === 0, 5000, "button deletes");
+    await browser.close();
+  });
+
+  await scenario("enabled only through the dialog; a clear 'yes' after the question deletes (logged by voice)", async () => {
+    await garden();
+    const { browser, page } = await launch({ wav: "mem_yes.wav" });
+    await page.click('button[aria-label="Voice settings"]');
+    await page.click('input[aria-label="Allow spoken confirmation of deletions"]');
+    await page.waitForSelector(".explain-dialog >> text=not identity verification");
+    await page.click(".explain-dialog >> text=Keep button only");
+    assert((await api("api/memory/settings")).voice_confirm_deletions === false, "Keep button only must leave it off");
+    await page.click('input[aria-label="Allow spoken confirmation of deletions"]');
+    await page.click(".explain-dialog >> text=Enable");
+    await waitFor(async () => (await api("api/memory/settings")).voice_confirm_deletions === true, 5000, "enabled");
+    await page.keyboard.press("Escape");
+    await page.click("button.mic");
+    await page.waitForSelector(".forget-card__listening", { timeout: 40000 });
+    await page.screenshot({ path: path.join(SHOTS, "memory-voice-listening.png") });
+    await page.waitForSelector(".undo-bar", { timeout: 40000 });
+    await waitFor(async () => (await memories()).length === 0, 5000, "deleted by voice");
+    assert((await activity()).some((a) => a.startsWith("forget confirmed") && a.includes("by voice, confidence")), "log should say by voice");
+    await browser.close();
+  });
+
+  await scenario("a hedged answer needs the button, with no retry; the button still works", async () => {
+    await garden();
+    const { browser, page } = await launch({ wav: "mem_hedge.wav" });
+    await page.click("button.mic");
+    await page.waitForSelector(".forget-card__listening", { timeout: 40000 });
+    await page.waitForSelector(".mem-note--answer >> text=Please use the Confirm or Cancel button", { timeout: 40000 });
+    assert(!(await page.$(".forget-card__listening")), "window must close for good");
+    assert((await memories()).length === 3, "nothing deleted");
+    await page.click(".forget-card button >> text=Forget 3");
+    await waitFor(async () => (await memories()).length === 0, 5000, "button deletes");
+    await browser.close();
+  });
+
+  await scenario("a card that isn't on screen can't be answered by voice", async () => {
+    await garden();
+    const { browser, page } = await launch({ wav: "mem_yes.wav" });
+    await page.click("button.mic");
+    await page.waitForSelector(".forget-card", { timeout: 30000 });
+    // The tab goes to the background (as when you switch windows).
+    await page.evaluate(() => {
+      Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await page.waitForTimeout(25000);              // the spoken "yes" arrives meanwhile
+    assert((await memories()).length === 3, "nothing deleted while hidden");
+    assert(!(await page.$(".undo-bar")), "no deletion");
+    await browser.close();
+  });
+
+  await scenario("closing the card while listening: the later 'yes' deletes nothing", async () => {
+    await garden();
+    const { browser, page } = await launch({ wav: "mem_yes.wav" });
+    await page.click("button.mic");
+    await page.waitForSelector(".forget-card__listening", { timeout: 40000 });
+    await page.click('.forget-card button[aria-label="Close (nothing is deleted)"]');
+    await page.waitForTimeout(15000);
+    assert((await memories()).length === 3, "nothing deleted after closing");
+    const r = await fetch(URL + "api/memory/forget/" + (await page.getAttribute(".forget-card", "data-request")) + "/confirm", { method: "POST" });
+    assert(r.status === 409, "a stale confirm must be refused");
+    await browser.close();
+  });
+
+  await api("api/memory/settings", "PUT", { voice_confirm_deletions: false });
+  await stopServer();
+  const failed = results.filter((r) => r[1] !== "PASS");
+  console.log(`\n${results.length - failed.length}/${results.length} memory E2E scenarios passed`);
+  process.exit(failed.length ? 1 : 0);
+})().catch(async (err) => {
+  console.error(err);
+  await stopServer();
+  process.exit(1);
+});

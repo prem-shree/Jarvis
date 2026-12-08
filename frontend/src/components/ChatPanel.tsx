@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { KeyboardEvent } from "react";
+import type { KeyboardEvent, ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { MicState } from "../hooks/useVoice";
@@ -21,6 +21,10 @@ interface Props {
   /** Wake-word mode: the phrase while waiting for it, "" once awake; null otherwise. */
   wakeHint?: string | null;
   userSpeaking: boolean;
+  /** Memory chips, notices and deletion cards for this conversation. */
+  extras?: ReactNode;
+  /** Extra line under an assistant reply ("Used N memories"). */
+  replyFooter?: (m: ChatMessage) => ReactNode;
 }
 
 const SUGGESTIONS = [
@@ -43,7 +47,7 @@ function Markdown({ text }: { text: string }) {
 
 export function ChatPanel({
   messages, streaming, state, adminTitle, error, canSend, onSend, onCancel,
-  micState, onToggleMic, partial, userSpeaking, wakeHint,
+  micState, onToggleMic, partial, userSpeaking, wakeHint, extras, replyFooter,
 }: Props) {
   const [draft, setDraft] = useState("");
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -54,7 +58,7 @@ export function ChatPanel({
   useEffect(() => {
     const el = scrollRef.current;
     if (el) el.scrollTo({ top: el.scrollHeight, behavior: streaming ? "auto" : "smooth" });
-  }, [messages, streaming, partial, userSpeaking]);
+  }, [messages, streaming, partial, userSpeaking, extras]);
 
   useEffect(() => inputRef.current?.focus(), []);
 
@@ -99,6 +103,7 @@ export function ChatPanel({
               {m.meta?.interrupted && <span className="tag">interrupted</span>}
             </header>
             <div className="msg__body">{m.role === "assistant" ? <Markdown text={m.content} /> : <p>{m.content}</p>}</div>
+            {m.role === "assistant" && replyFooter?.(m)}
           </article>
         ))}
         {streaming !== null && (
@@ -110,6 +115,7 @@ export function ChatPanel({
             </div>
           </article>
         )}
+        {extras}
         {(userSpeaking || partial) && (
           <article className="msg msg--user msg--live msg--partial" aria-label="Live transcription">
             <header>{adminTitle} · live</header>

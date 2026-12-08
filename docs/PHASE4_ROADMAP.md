@@ -61,6 +61,19 @@ The full technical design (revision 4; revision 3 approved as the direction, plu
 
 ### Milestones
 
+Progress (each milestone is a separate commit with its own tests):
+
+| Milestone | Status |
+|---|---|
+| 1. Store, schema, migration, credential filter, REST, forget and undo | **Done** |
+| 2. Intent detection, Gatekeeper, tool loop | Not started |
+| 2b. Optional voice confirmation | Not started |
+| 3. Retrieval and "Used N memories" | Not started |
+| 4. UI | Not started |
+| 5. Session summaries | Not started |
+| 6. Docs and validation | Not started |
+
+
 1. Store, schema and migration (memory off), revisions, credential filter, REST API with confirmed forget and undo.
 2. Intent detection, Gatekeeper and the tool loop.
    - 2b. Optional voice confirmation (off by default): the setting and its explanation, speech-recognition confidence, the safeguard checks, fixed spoken templates, and the full test matrix (second person, TV audio, cancel never approval, closing the card).

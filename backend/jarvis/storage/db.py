@@ -8,10 +8,12 @@ keeps reads fast while a write is in progress.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import sqlite3
 import threading
 import uuid
+from collections.abc import Iterator
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -66,10 +68,35 @@ class Database:
         self._lock = threading.Lock()
         with self._lock:
             self._conn.execute("PRAGMA foreign_keys = ON")
+            # Phase 4: deleted content is overwritten in the file, not just unlinked.
+            self._conn.execute("PRAGMA secure_delete = ON")
             if self.path != ":memory:":
                 self._conn.execute("PRAGMA journal_mode = WAL")
             self._conn.executescript(SCHEMA)
             self._conn.commit()
+            from jarvis.memory.schema import migrate
+
+            migrate(self._conn)
+
+    @contextlib.contextmanager
+    def transaction(self) -> Iterator[sqlite3.Connection]:
+        """Run several statements atomically (commit on success, roll back on error)."""
+        with self._lock:
+            try:
+                yield self._conn
+                self._conn.commit()
+            except BaseException:
+                self._conn.rollback()
+                raise
+
+    def checkpoint(self, vacuum: bool = False) -> None:
+        """Push the write-ahead log into the main file and truncate it, so deleted
+        text doesn't linger in the WAL; optionally rebuild the file (VACUUM)."""
+        with self._lock:
+            if vacuum:
+                self._conn.execute("VACUUM")
+            if self.path != ":memory:":
+                self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
 
     def close(self) -> None:
         with self._lock:

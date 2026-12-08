@@ -15,12 +15,13 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
-from jarvis.api import rest, voice, ws
+from jarvis.api import memory, rest, voice, ws
 from jarvis.brain.assistant import Assistant
 from jarvis.brain.llm import LLMService
 from jarvis.config import Settings, get_settings
 from jarvis.core.activity import ActivityLogger
 from jarvis.core.events import EventBus
+from jarvis.memory.service import MemoryService
 from jarvis.storage.db import AsyncDatabase, Database
 from jarvis.voice.engines import VoiceEngines
 
@@ -61,6 +62,8 @@ def create_app(
         state.bus = EventBus()
         state.db = AsyncDatabase(db)
         state.activity = ActivityLogger(state.db, state.bus)
+        state.memory = MemoryService(db, state.db, state.activity, state.bus)
+        await state.memory.load()
         state.llm = LLMService(settings, client=llm_client)
         state.assistant = Assistant(settings, state.db, state.llm, state.activity)
         state.voice = voice_engines or VoiceEngines(settings)
@@ -78,17 +81,19 @@ def create_app(
         finally:
             if settings.stt_preload:
                 preload.cancel()
+            await state.memory.close()
             db.close()
 
     app = FastAPI(title="JARVIS", lifespan=lifespan, docs_url="/api/docs", openapi_url="/api/openapi.json")
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.allowed_origins,
-        allow_methods=["GET", "POST", "PUT", "DELETE"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
         allow_headers=["*"],
     )
     app.include_router(rest.router)
     app.include_router(voice.router)
+    app.include_router(memory.router)
     app.include_router(ws.router)
 
     # Serve the built UI from the same origin when it exists (production mode).
